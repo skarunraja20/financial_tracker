@@ -1,0 +1,12 @@
+# Personal financial data (database, WAL files, backups) — never commit
+data/
+*.db
+*.db-wal
+*.db-shm
+
+# Python bytecode
+__pycache__/
+*.py[cod]
+
+# Local Claude Code settings
+.claude/settings.local.json
