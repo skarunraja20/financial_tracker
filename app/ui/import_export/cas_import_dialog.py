@@ -23,12 +23,13 @@ _CATEGORIES = [
 _CAT_LABEL = dict(_CATEGORIES)
 
 
-def run_cas_upload(parent) -> bool:
-    """Pick a file, parse it, show the preview. Returns True if data was saved."""
-    path, _ = QFileDialog.getOpenFileName(
-        parent, "Select CAS statement (Excel)", "",
-        "CAS statement (*.xlsx *.xls *.csv);;All files (*)",
-    )
+def run_cas_upload(parent, path: str | None = None) -> bool:
+    """Pick a file (unless given), parse it, show the preview. Returns True if data was saved."""
+    if not path:
+        path, _ = QFileDialog.getOpenFileName(
+            parent, "Select CAS statement (Excel)", "",
+            "CAS statement (*.xlsx *.xls *.csv);;All files (*)",
+        )
     if not path:
         return False
     try:
@@ -47,7 +48,7 @@ def run_cas_upload(parent) -> bool:
         info_dialog(parent, "CAS Upload", msg)
         return False
 
-    plan = cas.build_import_plan(parsed.holdings)
+    plan = cas.build_import_plan(parsed.holdings, parsed.folios)
     dlg = CasPreviewDialog(path, parsed, plan, parent)
     return bool(dlg.exec())
 
@@ -74,11 +75,16 @@ class CasPreviewDialog(QDialog):
         self._parsed = parsed
         self._plan = plan
         self._existing = {f["id"]: f for f in mf_model.get_all()}
-        # Funds matched exactly by folio + name are always updated; every other active
-        # fund is a candidate for "mark inactive" unless the user links a CAS row to it.
-        exact_ids = {r.existing_id for r in plan.rows if r.existing_id and not r.suggested}
-        self._inactive_candidates = [f for f in self._existing.values()
-                                     if f["is_active"] and f["id"] not in exact_ids]
+        # "Mark inactive" candidates: funds in this CAS's folios that are gone or at zero
+        # (plan.to_inactivate), plus hand-entered funds suggested as links (they return to
+        # the list if the user unlinks them). Funds in other folios, e.g. a spouse's, are
+        # never touched by this upload.
+        cand = {f["id"]: f for f in plan.to_inactivate}
+        for r in plan.rows:
+            if r.suggested and r.existing_id in self._existing \
+                    and self._existing[r.existing_id]["is_active"]:
+                cand[r.existing_id] = self._existing[r.existing_id]
+        self._inactive_candidates = list(cand.values())
         self._inactive_candidates.sort(key=lambda f: f["fund_name"].lower())
         self.setWindowTitle("Upload CAS — Review Mutual Funds")
         self.setMinimumSize(1100, 680)
@@ -176,9 +182,10 @@ class CasPreviewDialog(QDialog):
         self.tbl_inactive = None
         if self._inactive_candidates:
             lbl2 = QLabel(
-                "<b>Funds in the app that are not in this CAS</b> (redeemed, zero invested, or "
-                "held elsewhere). Ticked funds are marked inactive: hidden from screens, totals "
-                "and goals, but not deleted. Untick any fund you still hold outside this statement."
+                "<b>Funds in this statement's folios that are no longer held</b> (redeemed or "
+                "zero invested). Ticked funds are marked inactive: hidden from screens, totals "
+                "and goals, but not deleted. Funds in other folios (e.g. a family member's) "
+                "are not affected by this upload."
             )
             lbl2.setWordWrap(True)
             layout.addWidget(lbl2)

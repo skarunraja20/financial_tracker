@@ -72,6 +72,7 @@ class SettingsWidget(QWidget):
         layout.addWidget(self._build_rates_section())
         layout.addWidget(self._build_security_section())
         layout.addWidget(self._build_backup_section())
+        layout.addWidget(self._build_formats_section())
         layout.addWidget(self._build_templates_section())
         layout.addStretch()
 
@@ -178,18 +179,104 @@ class SettingsWidget(QWidget):
 
         return outer
 
+    def _build_formats_section(self) -> QWidget:
+        outer, inner = self._make_section_card("Import File Formats")
+
+        zerodha = QLabel(
+            "<b>Stocks — Zerodha holdings report</b> (Stocks → <i>Import Holdings</i>, or "
+            "Tools → Import Data)<br>"
+            "Download from Zerodha Console → Portfolio → Holdings → Download → <b>XLSX</b> "
+            "(file name like <code>holdings-AB1234.xlsx</code>). Upload the file as it is.<br><br>"
+            "• Sheet read: <b>Equity</b> (the Combined and Mutual Funds sheets are ignored; "
+            "Coin mutual funds come in through the CAS upload).<br>"
+            "• The header row is found automatically below the Client ID and Summary blocks.<br>"
+            "• Columns used:<br>"
+            "&nbsp;&nbsp;&nbsp;<b>Symbol</b> → Ticker (also Company name for new stocks; exchange "
+            "NSE)<br>"
+            "&nbsp;&nbsp;&nbsp;<b>Quantity Available + Discrepant + Pledged (Margin) + Pledged "
+            "(Loan)</b> → Quantity<br>"
+            "&nbsp;&nbsp;&nbsp;<b>Average Price</b> → Avg buy price; Invested = Quantity × "
+            "Average Price<br>"
+            "&nbsp;&nbsp;&nbsp;<b>Previous Closing Price</b> → Current price<br>"
+            "&nbsp;&nbsp;&nbsp;<b>ISIN</b>, <b>Sector</b> → saved in Notes; <b>Client ID</b> → "
+            "Demat account (encrypted)<br>"
+            "• Rows with zero quantity are skipped. Gold/silver ETFs (e.g. GOLDBEES) go to "
+            "<b>Gold Mutual Funds</b>.<br>"
+            "• Re-importing updates stocks by ticker. Stocks no longer in the report can be "
+            "marked inactive on the review screen."
+        )
+        zerodha.setTextFormat(Qt.TextFormat.RichText)
+        zerodha.setWordWrap(True)
+        inner.addWidget(zerodha)
+
+        btn = QPushButton("Save Zerodha Sample (.xlsx)")
+        btn.setObjectName("secondaryButton")
+        btn.setToolTip("A sample holdings report with dummy data, in the exact layout read")
+        btn.clicked.connect(self._save_zerodha_sample)
+        inner.addWidget(btn)
+
+        inner.addWidget(separator())
+        cas = QLabel(
+            "<b>Mutual funds — CAS statement</b> (any MF screen → <i>Upload CAS</i>, or "
+            "Tools → Import Data)<br>"
+            "MF Central / CAMS + KFintech detailed report in Excel. Sheet read: "
+            "<b>Portfolio Details</b> (holdings found by header names, so position doesn't "
+            "matter).<br>"
+            "Columns used: <b>Scheme Name, AMC Name, Category, Folio No., Invested Value, "
+            "Current Value, Units</b> (NAV = Current Value ÷ Units). Funds with zero invested "
+            "value are skipped."
+        )
+        cas.setTextFormat(Qt.TextFormat.RichText)
+        cas.setWordWrap(True)
+        inner.addWidget(cas)
+
+        btn_cas = QPushButton("Save CAS Statement Template (.xlsx)")
+        btn_cas.setObjectName("secondaryButton")
+        btn_cas.setToolTip("A CAS detailed report with dummy data, in the exact layout read")
+        btn_cas.clicked.connect(self._save_cas_template)
+        inner.addWidget(btn_cas)
+        return outer
+
+    def _save_cas_template(self):
+        from PyQt6.QtWidgets import QFileDialog
+        from app.services import cas_import_service as cas
+        path, _ = QFileDialog.getSaveFileName(
+            self, "Save CAS Statement Template", "cas_statement_template.xlsx",
+            "Excel Files (*.xlsx)")
+        if not path:
+            return
+        try:
+            cas.write_template_file(path)
+        except Exception as exc:
+            error_dialog(self, "Save Failed", str(exc))
+            return
+        info_dialog(self, "Template Saved", f"CAS statement template saved to:\n{path}")
+
+    def _save_zerodha_sample(self):
+        from PyQt6.QtWidgets import QFileDialog
+        from app.services import zerodha_import_service as zs
+        path, _ = QFileDialog.getSaveFileName(
+            self, "Save Zerodha Sample", "zerodha_holdings_sample.xlsx", "Excel Files (*.xlsx)")
+        if not path:
+            return
+        try:
+            zs.write_sample_file(path)
+        except Exception as exc:
+            error_dialog(self, "Save Failed", str(exc))
+            return
+        info_dialog(self, "Sample Saved", f"Zerodha sample format saved to:\n{path}")
+
     def _build_templates_section(self) -> QWidget:
         outer, inner = self._make_section_card("Download Import Templates")
 
-        lbl = QLabel("Download CSV templates to fill in and then import.")
+        lbl = QLabel("Download CSV templates to fill in and then import (Tools → Import Data). "
+                     "Mutual funds and stocks use the statement formats above.")
         lbl.setObjectName("hintLabel")
         inner.addWidget(lbl)
 
         for label, filename in [
             ("Fixed Deposits Template", "fd_template.csv"),
             ("Bonds Template", "bonds_template.csv"),
-            ("Mutual Funds Template", "mf_template.csv"),
-            ("Stocks Template", "stocks_template.csv"),
             ("SGB Template", "sgb_template.csv"),
         ]:
             btn = QPushButton(f"Save {label}")
@@ -259,8 +346,6 @@ class SettingsWidget(QWidget):
         templates = {
             "fd_template.csv": "bank_name,fd_number,principal,interest_rate,compounding,start_date,maturity_date,maturity_amount,notes\nHDFC Bank,FD-001,100000,7.5,quarterly,2024-01-01,2026-01-01,,\n",
             "bonds_template.csv": "bond_name,issuer,bond_type,face_value,units,purchase_price,coupon_rate,purchase_date,maturity_date,current_price,notes\n7.1% Govt Bond,RBI,government,1000,10,1000,7.1,2023-06-01,2033-06-01,,\n",
-            "mf_template.csv": "fund_name,amfi_code,folio_number,units,avg_nav,purchase_value,current_nav,purchase_date,notes\nParag Parikh Flexi Cap,119068,12345678,250.543,45.23,11325,68.15,2021-06-15,\n",
-            "stocks_template.csv": "company_name,ticker_symbol,exchange,quantity,avg_buy_price,purchase_value,current_price,purchase_date,demat_account,notes\nReliance Industries,RELIANCE,NSE,10,2340.50,23405,2985.60,2022-01-15,,\n",
             "sgb_template.csv": "series_name,units,issue_price,purchase_date,maturity_date,coupon_rate,notes\nSGB 2021-22 Series VIII,5,4791,2021-11-12,2029-11-12,2.5,\n",
         }
         content = templates.get(filename, "")

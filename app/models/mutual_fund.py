@@ -117,15 +117,19 @@ def get_all() -> list[dict]:
 
 
 def apply_cas_import(new_rows: list[dict], updates: list[tuple[int, dict]],
-                     inactivate_ids: list[int]) -> dict:
+                     inactivate_ids: list[int], conn=None) -> dict:
     """Insert, update and deactivate funds from a CAS upload in one transaction.
 
+    Pass `conn` to join a caller's transaction (the caller commits and closes it).
     Returns counts: {"added": n, "updated": n, "inactivated": n}.
     """
+    from contextlib import nullcontext
     now = _now()
-    conn = get_connection()
+    own = conn is None
+    if own:
+        conn = get_connection()
     try:
-        with conn:
+        with (conn if own else nullcontext()):
             for d in new_rows:
                 conn.execute(
                     "INSERT INTO mutual_funds (fund_name, amfi_code, fund_category, units, avg_nav, "
@@ -155,4 +159,5 @@ def apply_cas_import(new_rows: list[dict], updates: list[tuple[int, dict]],
         return {"added": len(new_rows), "updated": len(updates),
                 "inactivated": len(inactivate_ids)}
     finally:
-        conn.close()
+        if own:
+            conn.close()

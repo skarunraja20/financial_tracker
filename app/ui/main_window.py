@@ -55,6 +55,7 @@ class MainWindow(QMainWindow):
         from app.ui.reports.charts_widget import ChartsWidget
         from app.ui.reports.report_widget import ReportWidget
         from app.ui.import_export.import_wizard import ImportWizard
+        from app.ui.import_export.export_widget import ExportWidget
         from app.ui.settings.settings_widget import SettingsWidget
         from app.ui.goals.goals_widget import GoalsWidget
         from app.ui.records.records_widget import RecordsWidget
@@ -134,6 +135,7 @@ class MainWindow(QMainWindow):
         _safe("charts",      ChartsWidget)
         _safe("reports",     ReportWidget)
         _safe("import",      ImportWizard)
+        _safe("export",      ExportWidget)
         _safe("settings",    SettingsWidget)
 
         main_layout.addWidget(sidebar)
@@ -215,6 +217,7 @@ class MainWindow(QMainWindow):
         # ── Tools ─────────────────────────────────────────────────────────────
         tools = add_section("  TOOLS")
         add_item(tools, "  Import Data", "import")
+        add_item(tools, "  Export to Excel", "export")
         add_item(tools, "  Settings",   "settings")
 
         # Start fully collapsed — top-level section headers are always visible

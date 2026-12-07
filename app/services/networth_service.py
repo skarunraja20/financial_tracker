@@ -56,19 +56,7 @@ def calculate_current_values() -> dict:
     fds = debt_model.get_all_fds()
     total_fd = 0.0
     for fd in fds:
-        if fd["maturity_amount"]:
-            val = debt_model.calculate_fd_value(
-                fd["principal"], fd["interest_rate"], fd["compounding"], fd["start_date"]
-            )
-            mat_date = date.fromisoformat(fd["maturity_date"])
-            if date.today() >= mat_date:
-                val = fd["maturity_amount"]
-        elif fd.get("current_value"):
-            val = fd["current_value"]
-        else:
-            val = debt_model.calculate_fd_value(
-                fd["principal"], fd["interest_rate"], fd["compounding"], fd["start_date"]
-            )
+        val = debt_model.fd_current_value(fd)
         total_fd += _safe_amount(val)
 
     # ── Bonds ─────────────────────────────────────────────────────────────────
@@ -124,8 +112,16 @@ def calculate_current_values() -> dict:
     total_mf_loans = liab_totals.get("mf_loan", 0.0)
     total_liabilities = total_home_loans + total_personal_loans + total_gold_loans + total_mf_loans
 
+    # ── Emergency fund ────────────────────────────────────────────────────────
+    # Assets tagged to a goal named "…emergency…" are set aside, not wealth to grow,
+    # so they are left out of net worth (but still counted in gross assets).
+    from app.models import goals as goals_model
+    ef = goals_model.get_emergency_fund()
+    emergency_fund = min(_safe_amount(ef["amount"]), gross_assets)
+
     # ── Net Worth ─────────────────────────────────────────────────────────────
-    net_worth = gross_assets - total_liabilities
+    net_worth_before_emergency = gross_assets - total_liabilities
+    net_worth = net_worth_before_emergency - emergency_fund
     c_rate = currency_info["rate"]
     net_worth_foreign = net_worth / c_rate if c_rate > 0 else 0.0
 
@@ -153,6 +149,11 @@ def calculate_current_values() -> dict:
         "total_gold_loans": total_gold_loans,
         "total_mf_loans": total_mf_loans,
         "total_liabilities": total_liabilities,
+        # Emergency fund (excluded from net worth)
+        "emergency_fund": emergency_fund,
+        "emergency_fund_goals": ef["goals"],
+        "emergency_fund_assets": ef["asset_count"],
+        "net_worth_before_emergency": net_worth_before_emergency,
         # Net
         "net_worth": net_worth,
         "net_worth_foreign": net_worth_foreign,   # in selected foreign currency
@@ -169,9 +170,17 @@ def calculate_current_values() -> dict:
 
 
 def save_snapshot(values: dict, notes: str = "") -> int:
-    """Save current values as a networth snapshot. Handles month deduplication."""
+    """Save current values as a networth snapshot. Handles month deduplication.
+
+    Net worth is saved without the emergency fund; the note records the amount left out.
+    """
     today = date.today()
     existing = nw_model.get_snapshot_for_month(today.year, today.month)
+    ef = values.get("emergency_fund", 0.0)
+    if ef > 0:
+        from app.services.formatters import format_inr
+        tag = f"Net worth excludes {format_inr(ef)} emergency fund."
+        notes = f"{notes.strip()} | {tag}" if notes.strip() else tag
     values["notes"] = notes
     if existing:
         nw_model.update_snapshot(existing["id"], values)

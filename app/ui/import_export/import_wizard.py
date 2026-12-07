@@ -10,18 +10,29 @@ from PyQt6.QtCore import Qt
 
 from app.services import import_service
 from app.ui.widgets import title_label, separator, error_dialog, info_dialog
-from app.core.constants import FUND_CATEGORY_DEBT, FUND_CATEGORY_EQUITY, FUND_CATEGORY_GOLD
 
+
+
+TYPE_MF_CAS = "mf_cas"
+TYPE_ZERODHA = "zerodha"
 
 ASSET_TYPE_OPTIONS = [
-    ("Fixed Deposits", "fd", ""),
-    ("Bonds", "bond", ""),
-    ("Debt Mutual Funds", "mutual_fund", FUND_CATEGORY_DEBT),
-    ("Equity Mutual Funds", "mutual_fund", FUND_CATEGORY_EQUITY),
-    ("Gold Mutual Funds", "mutual_fund", FUND_CATEGORY_GOLD),
-    ("Stocks (NSE/BSE)", "stock", ""),
-    ("Sovereign Gold Bonds (SGB)", "sgb", ""),
+    ("Mutual Funds — CAS statement (Excel)", TYPE_MF_CAS, ""),
+    ("Stocks — Zerodha holdings report (Excel)", TYPE_ZERODHA, ""),
+    ("Fixed Deposits (CSV template)", "fd", ""),
+    ("Bonds (CSV template)", "bond", ""),
+    ("Sovereign Gold Bonds — SGB (CSV template)", "sgb", ""),
 ]
+
+# Statement formats are read by their own parsers and reviewed in their own dialog
+_STATEMENT_HINTS = {
+    TYPE_MF_CAS: "MF Central / CAMS + KFintech detailed CAS in Excel. Adds and updates mutual "
+                 "funds in all categories after a review step. Format: Settings → Import File "
+                 "Formats.",
+    TYPE_ZERODHA: "Zerodha Console → Portfolio → Holdings → Download (XLSX). Adds and updates "
+                  "stocks (gold ETFs go to Gold MF) after a review step. Format: Settings → "
+                  "Import File Formats.",
+}
 
 
 class ImportWizard(QDialog):
@@ -104,13 +115,53 @@ class ImportWizard(QDialog):
                     self.type_combo.setCurrentIndex(i)
                     break
 
+        self.type_combo.currentIndexChanged.connect(self._on_type_changed)
+        self._on_type_changed()
+
+    def _is_statement(self) -> bool:
+        return self.type_combo.currentData()[0] in _STATEMENT_HINTS
+
+    def _on_type_changed(self, _index: int = 0):
+        atype = self.type_combo.currentData()[0]
+        statement = atype in _STATEMENT_HINTS
+        self.file_label.setText(_STATEMENT_HINTS.get(
+            atype, "No file selected. Download the CSV template from Settings → Download "
+                   "Import Templates."))
+        self.file_label.setWordWrap(True)
+        self.btn_browse.setText("Browse & Review…" if statement else "Browse File…")
+        for w in (self.preview_table, self.btn_validate, self.btn_import):
+            w.setVisible(not statement)
+        self._filepath = ""
+        self._valid_rows = []
+        self.btn_validate.setEnabled(False)
+        self.btn_import.setEnabled(False)
+        self.preview_table.setRowCount(0)
+        self.log_edit.clear()
+
     def _browse(self):
+        atype = self.type_combo.currentData()[0]
+        if atype == TYPE_MF_CAS:
+            from app.ui.import_export.cas_import_dialog import run_cas_upload
+            saved = run_cas_upload(self)
+            self.log_edit.setText("✓ CAS import saved. See the Mutual Fund screens." if saved
+                                  else "CAS import cancelled; nothing was changed.")
+            return
+        if atype == TYPE_ZERODHA:
+            from app.ui.import_export.zerodha_import_dialog import run_stock_import
+            saved = run_stock_import(self)
+            self.log_edit.setText("✓ Zerodha holdings saved. See the Stocks screen." if saved
+                                  else "Zerodha import cancelled; nothing was changed.")
+            return
         path, _ = QFileDialog.getOpenFileName(
             self, "Select Import File", "",
             "CSV/Excel Files (*.csv *.xlsx *.xls)"
         )
         if not path:
             return
+        self.load_file(path)
+
+    def load_file(self, path: str):
+        """Preload a file chosen elsewhere (e.g. the Stocks import button)."""
         self._filepath = path
         self.file_label.setText(f"File: {os.path.basename(path)}")
         self.btn_validate.setEnabled(True)

@@ -211,20 +211,16 @@ def get_asset_current_value(asset_type: str, asset_id: int) -> float:
             row = conn.execute(
                 """SELECT principal, interest_rate, compounding,
                           start_date, maturity_date, maturity_amount, current_value
-                   FROM fixed_deposits WHERE id=?""", (asset_id,)
+                   FROM fixed_deposits WHERE id=? AND is_active=1""", (asset_id,)
             ).fetchone()
             if not row:
                 return 0.0
-            if row["current_value"]:
-                return float(row["current_value"])
-            if row["maturity_amount"]:
-                return float(row["maturity_amount"])
-            # Compute compound interest
-            return _compute_fd_value(dict(row))
+            from app.models.debt import fd_current_value
+            return float(fd_current_value(dict(row)))
 
         elif asset_type == ASSET_TYPE_BONDS:
             row = conn.execute(
-                "SELECT face_value, units, purchase_price, current_price FROM bonds WHERE id=?",
+                "SELECT face_value, units, purchase_price, current_price FROM bonds WHERE id=? AND is_active=1",
                 (asset_id,)
             ).fetchone()
             if not row:
@@ -246,13 +242,13 @@ def get_asset_current_value(asset_type: str, asset_id: int) -> float:
 
         elif asset_type == ASSET_TYPE_STOCKS:
             row = conn.execute(
-                "SELECT quantity, current_price FROM stocks WHERE id=?", (asset_id,)
+                "SELECT quantity, current_price FROM stocks WHERE id=? AND is_active=1", (asset_id,)
             ).fetchone()
             return float(row["quantity"]) * float(row["current_price"]) if row else 0.0
 
         elif asset_type == ASSET_TYPE_SGB:
             row = conn.execute(
-                "SELECT units FROM sgb WHERE id=?", (asset_id,)
+                "SELECT units FROM sgb WHERE id=? AND is_active=1", (asset_id,)
             ).fetchone()
             if not row:
                 return 0.0
@@ -269,27 +265,6 @@ def get_asset_current_value(asset_type: str, asset_id: int) -> float:
         return 0.0
     finally:
         conn.close()
-
-
-def _compute_fd_value(row: dict) -> float:
-    """Approximate FD current value using compound interest."""
-    from datetime import date
-    try:
-        start = date.fromisoformat(row["start_date"])
-        today = date.today()
-        years = (today - start).days / 365.25
-        if years <= 0:
-            return float(row["principal"])
-        r = float(row["interest_rate"]) / 100
-        P = float(row["principal"])
-        comp = row.get("compounding", "quarterly")
-        n_map = {"monthly": 12, "quarterly": 4, "yearly": 1, "simple": 0}
-        n = n_map.get(comp, 4)
-        if n == 0:  # simple interest
-            return P * (1 + r * years)
-        return P * ((1 + r / n) ** (n * years))
-    except Exception:
-        return float(row.get("principal", 0))
 
 
 # ── Asset class groupings ─────────────────────────────────────────────────────
@@ -481,3 +456,28 @@ def get_all_assets_for_tagging(goal_id: int) -> dict[str, list[dict]]:
         return result
     finally:
         conn.close()
+
+
+# ── Emergency fund (excluded from net worth) ──────────────────────────────────
+
+EMERGENCY_KEYWORD = "emergency"
+
+
+def is_emergency_goal(goal: dict) -> bool:
+    """A goal counts as the emergency fund when its name contains "emergency"."""
+    return EMERGENCY_KEYWORD in (goal.get("name") or "").lower()
+
+
+def get_emergency_fund() -> dict:
+    """Current value of the assets tagged to emergency-fund goals.
+
+    Each asset is counted once, even if it is tagged to more than one such goal.
+    Returns {"amount": float, "goals": [goal names], "asset_count": int}.
+    """
+    goals = [g for g in get_all_goals() if is_emergency_goal(g)]
+    seen: set[tuple[str, int]] = set()
+    for g in goals:
+        for t in get_tagged_assets(g["id"]):
+            seen.add((t["asset_type"], t["asset_id"]))
+    amount = sum(get_asset_current_value(at, aid) for at, aid in seen)
+    return {"amount": amount, "goals": [g["name"] for g in goals], "asset_count": len(seen)}

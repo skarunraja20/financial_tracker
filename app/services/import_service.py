@@ -1,16 +1,16 @@
 """
 CSV/Excel import service.
-Validates, parses, and inserts records for each asset type.
+Validates, parses, and inserts records for the CSV templates (FD, bonds, SGB).
+Mutual funds and stocks are imported from CAS / Zerodha statements instead
+(see cas_import_service and zerodha_import_service).
 """
 
 import os
 import pandas as pd
 from datetime import date
 from app.models import debt as debt_model
-from app.models import mutual_fund as mf_model
-from app.models import equity as equity_model
 from app.models import gold as gold_model
-from app.core.constants import EXCHANGE_OPTIONS, COMPOUNDING_OPTIONS, BOND_TYPES
+from app.core.constants import COMPOUNDING_OPTIONS, BOND_TYPES
 from app.core.database import get_connection
 from datetime import datetime
 
@@ -18,9 +18,6 @@ from datetime import datetime
 REQUIRED_COLUMNS = {
     "fd": ["bank_name", "principal", "interest_rate", "compounding", "start_date", "maturity_date"],
     "bond": ["bond_name", "issuer", "bond_type", "face_value", "units", "purchase_price", "purchase_date"],
-    "mutual_fund": ["fund_name", "units", "avg_nav", "purchase_value", "current_nav", "purchase_date"],
-    "stock": ["company_name", "ticker_symbol", "exchange", "quantity", "avg_buy_price", "purchase_value",
-              "current_price", "purchase_date"],
     "sgb": ["series_name", "units", "issue_price", "purchase_date", "maturity_date"],
 }
 
@@ -150,36 +147,6 @@ def _parse_row(row, asset_type: str) -> dict:
             "notes": _str("notes"),
         }
 
-    elif asset_type == "mutual_fund":
-        return {
-            "fund_name": _str("fund_name"),
-            "amfi_code": _str("amfi_code"),
-            "units": _float("units"),
-            "avg_nav": _float("avg_nav"),
-            "purchase_value": _float("purchase_value"),
-            "current_nav": _float("current_nav"),
-            "purchase_date": _date("purchase_date"),
-            "folio_number": _str("folio_number"),
-            "notes": _str("notes"),
-        }
-
-    elif asset_type == "stock":
-        exchange = _str("exchange").upper()
-        if exchange not in EXCHANGE_OPTIONS:
-            raise ValueError(f"'exchange' must be NSE or BSE, got '{exchange}'")
-        return {
-            "company_name": _str("company_name"),
-            "ticker_symbol": _str("ticker_symbol").upper(),
-            "exchange": exchange,
-            "quantity": _float("quantity"),
-            "avg_buy_price": _float("avg_buy_price"),
-            "purchase_value": _float("purchase_value"),
-            "current_price": _float("current_price"),
-            "purchase_date": _date("purchase_date"),
-            "demat_account": _str("demat_account"),
-            "notes": _str("notes"),
-        }
-
     elif asset_type == "sgb":
         return {
             "series_name": _str("series_name"),
@@ -202,11 +169,6 @@ def insert_rows(rows: list[dict], asset_type: str, fund_category: str = "") -> i
             debt_model.add_fd(row)
         elif asset_type == "bond":
             debt_model.add_bond(row)
-        elif asset_type == "mutual_fund":
-            row["fund_category"] = fund_category
-            mf_model.add(row)
-        elif asset_type == "stock":
-            equity_model.add_stock(row)
         elif asset_type == "sgb":
             gold_model.add_sgb(row)
         count += 1

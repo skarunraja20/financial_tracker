@@ -8,6 +8,4 @@ from app.core.constants import FUND_CATEGORY_DEBT
 class DebtMFWidget(MFBaseWidget):
     def page_title(self): return "Debt Mutual Funds"
     def fund_category(self): return FUND_CATEGORY_DEBT
-    def import_asset_type(self): return "mutual_fund"
-    def import_fund_category(self): return FUND_CATEGORY_DEBT
-    def supports_import(self): return True
+    def supports_import(self): return False  # replaced by "Upload CAS"

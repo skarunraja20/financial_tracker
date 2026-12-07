@@ -91,6 +91,10 @@ class ParseResult:
     skipped_zero: list[str] = field(default_factory=list)   # fund names with invested == 0
     sheet_name: str = ""
     warnings: list[str] = field(default_factory=list)
+    # Every folio in the statement, including fully redeemed (zero) ones. A CAS belongs to
+    # one investor, so only these folios are synced; other folios (e.g. a spouse's) are
+    # left untouched.
+    folios: set[str] = field(default_factory=set)
 
 
 @dataclass
@@ -439,13 +443,23 @@ def parse_cas_file(filepath: str) -> ParseResult:
             result.append(h)
     result.sort(key=lambda h: (h.category, h.fund_name.lower()))
 
+    folios = {f for f, _name in holdings if f}
     return ParseResult(holdings=result, skipped_zero=skipped_zero,
-                       sheet_name=", ".join(sheet_names), warnings=warnings)
+                       sheet_name=", ".join(sheet_names), warnings=warnings, folios=folios)
 
 
 # ── Matching against existing funds ─────────────────────────────────────────
 
-def build_import_plan(holdings: list[CasHolding]) -> ImportPlan:
+def build_import_plan(holdings: list[CasHolding],
+                      cas_folios: set[str] | None = None) -> ImportPlan:
+    """Match CAS holdings to existing funds.
+
+    Funds are matched by folio + scheme, so the same scheme under different folios (e.g.
+    you and your spouse) stays separate. Only funds whose folio is in this CAS
+    (`cas_folios`, normalised; defaults to the holdings' folios) can be marked inactive.
+    """
+    if cas_folios is None:
+        cas_folios = {_norm_folio(h.folio_number) for h in holdings if h.folio_number}
     existing = mf_model.get_all()           # active and inactive
     by_key: dict[tuple[str, str], dict] = {}
     by_name: dict[str, list[dict]] = {}
@@ -474,7 +488,9 @@ def build_import_plan(holdings: list[CasHolding]) -> ImportPlan:
 
     _suggest_links(rows, existing, matched_ids)
 
-    to_inactivate = [f for f in existing if f["is_active"] and f["id"] not in matched_ids]
+    to_inactivate = [f for f in existing if f["is_active"] and f["id"] not in matched_ids
+                     and not is_demat_holding(f)
+                     and _norm_folio(f.get("folio_number")) in cas_folios]
     return ImportPlan(rows=rows, to_inactivate=to_inactivate)
 
 
@@ -516,7 +532,7 @@ def _suggest_links(rows: list[PlanRow], existing: list[dict], matched_ids: set[i
     """Link unmatched CAS funds to hand-entered funds (no folio) with a similar name."""
     candidates = [f for f in existing
                   if f["is_active"] and f["id"] not in matched_ids
-                  and not _norm_folio(f.get("folio_number"))]
+                  and not _norm_folio(f.get("folio_number")) and not is_demat_holding(f)]
     pairs = []
     for i, row in enumerate(rows):
         if row.existing_id is not None:
@@ -536,6 +552,14 @@ def _suggest_links(rows: list[PlanRow], existing: list[dict], matched_ids: set[i
         rows[i].suggested = True
         used_rows.add(i)
         matched_ids.add(f["id"])
+
+
+def is_demat_holding(fund: dict) -> bool:
+    """Funds imported from a broker holdings report (e.g. gold ETFs from Zerodha).
+
+    These never appear in an MF CAS, so a CAS upload must not mark them inactive.
+    """
+    return "Imported from Zerodha holdings" in (fund.get("notes") or "")
 
 
 def holding_to_record(h: CasHolding, category: str, existing: dict | None) -> dict:
@@ -574,3 +598,76 @@ def holding_to_record(h: CasHolding, category: str, existing: dict | None) -> di
         "notes": notes,
         "is_active": 1,
     }
+
+
+# ── Reference template (Settings → Import File Formats) ─────────────────────
+
+CAS_HOLDING_HEADERS = ["Scheme Name", "AMC Name", "Category", "Folio No.", "Invested Value",
+                       "Current Value", "Returns", "Units"]
+CAS_TRANSACTION_HEADERS = ["Scheme Name", "Transaction Description", "Date", "NAV", "Units",
+                           "Amount"]
+
+
+def write_template_file(path: str) -> None:
+    """Write an MF Central detailed-CAS style .xlsx with dummy data, in the layout we read.
+
+    Mirrors the real report: an investor block (rows 1-7), a summary (rows 9-10) and the
+    holdings table from row 12 on 'Portfolio Details'; transactions on a second sheet.
+    Values are text, as in the real download.
+    """
+    from openpyxl import Workbook
+    from openpyxl.styles import Font
+
+    bold = Font(bold=True)
+    holdings = [
+        ["Parag Parikh Flexi Cap Fund - Direct Plan Growth", "PPFAS Mutual Fund", "EQUITY",
+         "12345678", "100000", "135000.00", "35000", "1400.500"],
+        ["HDFC Nifty 50 Index Fund - Direct Plan", "HDFC Mutual Fund", "EQUITY",
+         "23456789", "50000", "58000.00", "8000", "230.550"],
+        ["SBI Gilt Fund Direct Growth", "SBI Mutual Fund", "DEBT",
+         "34567890", "40000", "43200.00", "3200", "587.300"],
+        ["SBI Gold Fund - Direct Plan - Growth", "SBI Mutual Fund", "DEBT",
+         "34567890", "20000", "29000.00", "9000", "765.250"],
+        ["Example Liquid Fund - Direct Growth (redeemed, skipped on import)", "Example Mutual Fund",
+         "DEBT", "45678901", "0", "0.00", "0", "0.000"],
+    ]
+    investor = [("Name", "INVESTOR NAME"), ("Mobile Number", "9XXXXXXXXX"),
+                ("Email", "investor@example.com"), ("PAN", "ABCDE1234F"), (" ", " "),
+                ("From Date", "01-Apr-2026"), ("To Date", "31-Dec-2026")]
+
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Portfolio Details"
+    tx = wb.create_sheet("Transaction Details")
+    for sheet in (ws, tx):
+        for r, (label, value) in enumerate(investor, start=1):
+            sheet.cell(row=r, column=1, value=label).font = bold
+            sheet.cell(row=r, column=2, value=value)
+
+    inv = sum(float(h[4]) for h in holdings)
+    cur = sum(float(h[5]) for h in holdings)
+    for c, (label, value) in enumerate([("Total Investments", inv),
+                                        ("Current Portfolio Value", cur),
+                                        ("Profit/Loss", cur - inv)], start=1):
+        ws.cell(row=9, column=c, value=label).font = bold
+        ws.cell(row=10, column=c, value=value)
+    for c, h in enumerate(CAS_HOLDING_HEADERS, start=1):
+        ws.cell(row=12, column=c, value=h).font = bold
+    for r, row in enumerate(holdings, start=13):
+        for c, v in enumerate(row, start=1):
+            ws.cell(row=r, column=c, value=v)
+
+    for c, h in enumerate(CAS_TRANSACTION_HEADERS, start=1):
+        tx.cell(row=9, column=c, value=h).font = bold
+    for r, row in enumerate([
+        [holdings[0][0], "Purchase-BSE - Online", "01-APR-2026", "92.1500", "108.519", "9999.50"],
+        [holdings[1][0], "SIP Purchase", "05-MAY-2026", "241.3300", "41.432", "9999.50"],
+    ], start=10):
+        for c, v in enumerate(row, start=1):
+            tx.cell(row=r, column=c, value=v)
+
+    for sheet in (ws, tx):
+        sheet.column_dimensions["A"].width = 52
+        for col in "BCDEFGH":
+            sheet.column_dimensions[col].width = 20
+    wb.save(path)

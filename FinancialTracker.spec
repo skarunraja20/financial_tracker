@@ -68,6 +68,10 @@ extra_hidden = [
     "cryptography.hazmat.primitives.ciphers.aead",
     "cryptography.hazmat.backends.openssl.backend",
     "cryptography.hazmat.bindings._rust",
+    # Excel export encryption
+    "msoffcrypto",
+    "msoffcrypto.format.ooxml",
+    "olefile",
     # bcrypt
     "bcrypt",
     "_cffi_backend",

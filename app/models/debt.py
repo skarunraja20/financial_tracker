@@ -198,6 +198,27 @@ def calculate_fd_value(principal: float, rate: float, compounding: str, start_da
         return principal
 
 
+def fd_current_value(fd: dict) -> float:
+    """Current value of an FD, as shown on the dashboard and used everywhere else.
+
+    - With a maturity amount: interest accrued so far, or the maturity amount once matured.
+    - Otherwise a manually entered current value, if any.
+    - Otherwise interest accrued so far.
+    """
+    accrued = lambda: calculate_fd_value(fd["principal"], fd["interest_rate"],
+                                         fd["compounding"], fd["start_date"])
+    if fd.get("maturity_amount"):
+        try:
+            if date.today() >= date.fromisoformat(fd["maturity_date"]):
+                return fd["maturity_amount"]
+        except (TypeError, ValueError):
+            pass
+        return accrued()
+    if fd.get("current_value"):
+        return fd["current_value"]
+    return accrued()
+
+
 # ── Bonds ─────────────────────────────────────────────────────────────────────
 
 def get_all_bonds(active_only: bool = True) -> list[dict]:

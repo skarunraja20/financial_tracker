@@ -86,6 +86,18 @@ class StocksWidget(BaseAssetWidget):
     def supports_import(self): return True
     def import_asset_type(self): return "stock"
 
+    def add_header_buttons(self, header):
+        self.btn_import.setText("Import Holdings")
+        self.btn_import.setToolTip(
+            "Import a Zerodha holdings report (.xlsx from Console → Portfolio → Holdings).\n"
+            "Format: Settings → Import File Formats."
+        )
+
+    def _on_import(self):
+        from app.ui.import_export.zerodha_import_dialog import run_stock_import
+        if run_stock_import(self):
+            self.refresh()
+
 
 class StockDialog(QDialog):
     def __init__(self, data=None, parent=None):

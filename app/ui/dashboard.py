@@ -69,9 +69,15 @@ class DashboardWidget(QWidget):
         self.hero_usd = QLabel("$0 equivalent")
         self.hero_usd.setObjectName("heroSub")
 
+        self.hero_note = QLabel("")
+        self.hero_note.setObjectName("heroSub")
+        self.hero_note.setWordWrap(True)
+        self.hero_note.setStyleSheet("color: #f9e2af; font-size: 9pt; background: transparent;")
+
         nw_col.addWidget(nw_title)
         nw_col.addWidget(self.hero_value)
         nw_col.addWidget(self.hero_usd)
+        nw_col.addWidget(self.hero_note)
         top_row.addLayout(nw_col)
         top_row.addStretch()
 
@@ -182,6 +188,11 @@ class DashboardWidget(QWidget):
         self.hero_usd.setText(
             f"{format_foreign(v['net_worth'], c_rate, c_symbol)}  {c_code} equivalent"
         )
+        self.hero_note.setText(emergency_fund_note(v))
+        self.hero_note.setToolTip(
+            "Assets tagged to a goal whose name contains \"emergency\" are money set aside "
+            "for emergencies, so they are not counted in net worth. "
+            "They are still included in Gross Assets, the category cards and allocation.")
         self.mini_gross.setText(format_inr(v["gross_assets"]))
         self.mini_liab.setText(format_inr(v["total_liabilities"]))
 
@@ -300,6 +311,12 @@ class DashboardWidget(QWidget):
             f"Gold: {format_inr(v['total_gold_loans'])} &nbsp;|&nbsp; "
             f"MF: {format_inr(v['total_mf_loans'])}</span>",
         ]
+        if v.get("emergency_fund", 0) > 0:
+            lines.append(
+                f"<b style='color:#f9e2af'>Emergency Fund</b> &nbsp;"
+                f"−{format_inr(v['emergency_fund'])} &nbsp;"
+                f"<span style='color:#64748b'>not counted in net worth "
+                f"(goal: {', '.join(v.get('emergency_fund_goals', []))})</span>")
         self.detail_label.setText("<br>".join(lines))
 
     def _take_snapshot(self):
@@ -311,6 +328,19 @@ class DashboardWidget(QWidget):
             from app.ui.widgets import info_dialog
             info_dialog(self, "Snapshot Saved",
                         f"Net worth snapshot saved (ID: {snapshot_id}).")
+
+
+def emergency_fund_note(v: dict) -> str:
+    """One-line explanation of the emergency-fund exclusion for the net worth figure."""
+    ef = v.get("emergency_fund", 0.0)
+    if ef > 0:
+        goals = ", ".join(v.get("emergency_fund_goals", [])) or "Emergency Fund"
+        return (f"Excludes {format_inr(ef)} emergency fund (assets tagged to goal "
+                f"'{goals}'). Gross assets − liabilities = "
+                f"{format_inr(v.get('net_worth_before_emergency', 0.0))}")
+    if v.get("emergency_fund_goals"):
+        return "Emergency fund goal has no tagged assets, so nothing is excluded."
+    return "Assets tagged to an 'Emergency Fund' goal are not counted in net worth."
 
 
 class SnapshotPreviewDialog(QDialog):
@@ -329,6 +359,8 @@ class SnapshotPreviewDialog(QDialog):
         text = (
             f"Gross Assets:      {format_inr(v['gross_assets'])}\n"
             f"Total Liabilities: {format_inr(v['total_liabilities'])}\n"
+            + (f"Emergency Fund:    -{format_inr(v['emergency_fund'])} (excluded)\n"
+               if v.get("emergency_fund", 0) > 0 else "") +
             f"Net Worth:         {format_inr(v['net_worth'])}\n"
             f"Gold Price/gram:   ₹{v['gold_price_per_gram']:,.0f}\n"
             f"{v.get('currency_code','USD')} Rate:      "
