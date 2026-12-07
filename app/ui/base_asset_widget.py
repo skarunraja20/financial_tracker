@@ -62,6 +62,8 @@ class BaseAssetWidget(QWidget):
             self.btn_import.clicked.connect(self._on_import)
             header.addWidget(self.btn_import)
 
+        self.add_header_buttons(header)
+
         layout.addLayout(header)
         layout.addWidget(separator())
 
@@ -153,6 +155,10 @@ class BaseAssetWidget(QWidget):
         pass
 
     def delete_item(self, item: dict) -> None:
+        pass
+
+    def add_header_buttons(self, header: QHBoxLayout) -> None:
+        """Override to append extra buttons to the header row."""
         pass
 
     def supports_import(self) -> bool:

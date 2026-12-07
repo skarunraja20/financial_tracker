@@ -234,7 +234,8 @@ def get_asset_current_value(asset_type: str, asset_id: int) -> float:
 
         elif asset_type in (ASSET_TYPE_DEBT_MF, ASSET_TYPE_EQUITY_MF, ASSET_TYPE_GOLD_MF):
             row = conn.execute(
-                "SELECT units, current_nav, current_value FROM mutual_funds WHERE id=?",
+                "SELECT units, current_nav, current_value FROM mutual_funds "
+                "WHERE id=? AND is_active=1",
                 (asset_id,)
             ).fetchone()
             if not row:

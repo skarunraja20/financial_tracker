@@ -103,3 +103,56 @@ def delete(fund_id: int) -> None:
         conn.commit()
     finally:
         conn.close()
+
+
+def get_all() -> list[dict]:
+    """Every mutual fund row, active and inactive."""
+    conn = get_connection()
+    try:
+        return [dict(r) for r in conn.execute(
+            "SELECT * FROM mutual_funds ORDER BY fund_category, fund_name"
+        ).fetchall()]
+    finally:
+        conn.close()
+
+
+def apply_cas_import(new_rows: list[dict], updates: list[tuple[int, dict]],
+                     inactivate_ids: list[int]) -> dict:
+    """Insert, update and deactivate funds from a CAS upload in one transaction.
+
+    Returns counts: {"added": n, "updated": n, "inactivated": n}.
+    """
+    now = _now()
+    conn = get_connection()
+    try:
+        with conn:
+            for d in new_rows:
+                conn.execute(
+                    "INSERT INTO mutual_funds (fund_name, amfi_code, fund_category, units, avg_nav, "
+                    "purchase_value, current_nav, current_value, purchase_date, folio_number, "
+                    "is_active, notes, created_at, updated_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)",
+                    (d["fund_name"], d.get("amfi_code", ""), d["fund_category"],
+                     d.get("units", 0), d.get("avg_nav", 0), d.get("purchase_value", 0),
+                     d.get("current_nav", 0), d.get("current_value"), d.get("purchase_date", ""),
+                     d.get("folio_number", ""), d.get("notes", ""), now, now),
+                )
+            for fund_id, d in updates:
+                conn.execute(
+                    "UPDATE mutual_funds SET fund_name=?, amfi_code=?, fund_category=?, units=?, "
+                    "avg_nav=?, purchase_value=?, current_nav=?, current_value=?, purchase_date=?, "
+                    "folio_number=?, is_active=1, notes=?, updated_at=? WHERE id=?",
+                    (d["fund_name"], d.get("amfi_code", ""), d["fund_category"],
+                     d.get("units", 0), d.get("avg_nav", 0), d.get("purchase_value", 0),
+                     d.get("current_nav", 0), d.get("current_value"), d.get("purchase_date", ""),
+                     d.get("folio_number", ""), d.get("notes", ""), now, fund_id),
+                )
+            for fund_id in inactivate_ids:
+                conn.execute(
+                    "UPDATE mutual_funds SET is_active = 0, updated_at = ? WHERE id = ?",
+                    (now, fund_id),
+                )
+        return {"added": len(new_rows), "updated": len(updates),
+                "inactivated": len(inactivate_ids)}
+    finally:
+        conn.close()

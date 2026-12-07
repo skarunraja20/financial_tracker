@@ -73,6 +73,21 @@ class MFBaseWidget(BaseAssetWidget):
     def delete_item(self, item):
         mf_model.delete(item["id"])
 
+    def add_header_buttons(self, header):
+        self.btn_cas = QPushButton("Upload CAS")
+        self.btn_cas.setObjectName("primaryButton")
+        self.btn_cas.setToolTip(
+            "Upload your MF Central / CAMS + KFintech CAS (Excel) to add and update "
+            "all mutual funds at once"
+        )
+        self.btn_cas.clicked.connect(self._on_upload_cas)
+        header.addWidget(self.btn_cas)
+
+    def _on_upload_cas(self):
+        from app.ui.import_export.cas_import_dialog import run_cas_upload
+        if run_cas_upload(self):
+            self.refresh()
+
     def _on_edit(self):
         """Allow double-click to quick-edit NAV."""
         item = self._selected_item()
