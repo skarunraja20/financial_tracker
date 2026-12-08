@@ -7,7 +7,7 @@ from PyQt6.QtWidgets import (
 from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QFont
 
-from app.ui.widgets import make_table, title_label, separator
+from app.ui.widgets import make_table, fit_columns, title_label, separator
 
 
 class BaseAssetWidget(QWidget):
@@ -73,7 +73,8 @@ class BaseAssetWidget(QWidget):
         layout.addWidget(self.summary_label)
 
         # Table
-        self.table = make_table(self.table_headers())
+        self.table = make_table(self.table_headers(), resizable=True)
+        self._columns_fitted = False
         self.table.selectionModel().selectionChanged.connect(self._on_selection_changed)
         self.table.doubleClicked.connect(self._on_edit)
         layout.addWidget(self.table)
@@ -84,6 +85,12 @@ class BaseAssetWidget(QWidget):
         for i, item in enumerate(self._items):
             self.table.insertRow(i)
             self.populate_row(self.table, i, item)
+            cell = self.table.item(i, 0)
+            if cell is not None and not cell.toolTip():
+                cell.setToolTip(cell.text())      # full name on hover
+        if self._items and not self._columns_fitted:
+            fit_columns(self.table)               # once, so the user's widths are kept
+            self._columns_fitted = True
         self._on_selection_changed()
         self.update_summary()
 

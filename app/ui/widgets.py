@@ -197,17 +197,40 @@ def make_combo(options: list, labels: dict | None = None) -> QComboBox:
 
 # ── Standard table ────────────────────────────────────────────────────────────
 
-def make_table(headers: list[str]) -> QTableWidget:
+def make_table(headers: list[str], resizable: bool = False) -> QTableWidget:
+    """Standard data table. resizable=True lets the user drag column widths (call
+    fit_columns() after filling it); otherwise columns share the width equally."""
     tbl = QTableWidget()
     tbl.setColumnCount(len(headers))
     tbl.setHorizontalHeaderLabels(headers)
     tbl.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
     tbl.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
     tbl.setAlternatingRowColors(True)
-    tbl.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+    hh = tbl.horizontalHeader()
+    if resizable:
+        hh.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
+        hh.setStretchLastSection(True)
+        hh.setMinimumSectionSize(60)
+        tbl.setHorizontalScrollMode(QTableWidget.ScrollMode.ScrollPerPixel)
+        tbl.setWordWrap(False)
+    else:
+        hh.setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
     tbl.verticalHeader().setVisible(False)
     tbl.setObjectName("dataTable")
     return tbl
+
+
+def fit_columns(tbl: QTableWidget, name_col: int = 0, name_min: int = 260,
+                name_max: int = 520, other_max: int = 200) -> None:
+    """Size columns to their contents once: the name column gets more room, others are
+    capped. Users can then drag any column border; full text also shows as a tooltip."""
+    tbl.resizeColumnsToContents()
+    for c in range(tbl.columnCount()):
+        w = tbl.columnWidth(c)
+        if c == name_col:
+            tbl.setColumnWidth(c, max(name_min, min(w + 16, name_max)))
+        else:
+            tbl.setColumnWidth(c, min(w + 12, other_max))
 
 
 def table_item(text: str, align=Qt.AlignmentFlag.AlignLeft) -> QTableWidgetItem:
