@@ -47,6 +47,30 @@ def _apply_migrations(conn: sqlite3.Connection) -> None:
     except Exception:
         pass
 
+    # Date of the statement the holding figures came from (v4). An older statement
+    # uploaded later adds its transactions but does not overwrite newer holdings.
+    try:
+        conn.execute("ALTER TABLE mutual_funds ADD COLUMN statement_date TEXT")
+    except Exception:
+        pass
+
+    # Manual XIRR and PPF deposit pattern (v5)
+    for table, col in [
+        ("ppf_account", "contribution_frequency TEXT NOT NULL DEFAULT 'yearly'"),
+        ("ppf_account", "contribution_amount REAL"),       # per deposit
+        ("ppf_account", "deposit_schedule TEXT"),          # JSON {"2019-20": 150000, ...}
+        ("nps_account", "xirr_tier1 REAL"),                # % as shown in the NPS app
+        ("nps_account", "xirr_tier2 REAL"),
+        ("nps_account", "xirr_since_year INTEGER"),
+        ("pf_account", "xirr REAL"),                       # % entered manually
+        ("pf_account", "xirr_since_year INTEGER"),
+        ("pf_account", "total_contributions REAL"),        # optional, from passbook
+    ]:
+        try:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {col}")
+        except Exception:
+            pass
+
 
 def is_first_run() -> bool:
     """Return True if no password has been set (first launch)."""
@@ -370,6 +394,30 @@ def _create_tables(conn: sqlite3.Connection) -> None:
         created_at    TEXT NOT NULL,
         updated_at    TEXT NOT NULL
     );
+
+    -- ── Dated transactions (for XIRR) ─────────────────────────────────────────
+    -- Filled from CAS statements (CAMS PDF, MF Central Excel) and the Zerodha
+    -- tradebook. amount is always positive; units are signed (negative = sold).
+    -- dedup_key makes repeated / overlapping uploads safe (INSERT OR IGNORE).
+    CREATE TABLE IF NOT EXISTS asset_transactions (
+        id              INTEGER PRIMARY KEY AUTOINCREMENT,
+        asset_type      TEXT NOT NULL,
+        asset_id        INTEGER,
+        folio_number    TEXT,
+        isin            TEXT,
+        name            TEXT,
+        txn_date        TEXT NOT NULL,
+        txn_type        TEXT NOT NULL,
+        amount          REAL NOT NULL DEFAULT 0,
+        units           REAL NOT NULL DEFAULT 0,
+        price           REAL,
+        description     TEXT,
+        source          TEXT NOT NULL,
+        dedup_key       TEXT NOT NULL UNIQUE,
+        created_at      TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_asset_txn_asset
+        ON asset_transactions (asset_type, asset_id);
 
     -- ── Schema version ────────────────────────────────────────────────────────
     CREATE TABLE IF NOT EXISTS app_schema_version (

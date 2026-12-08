@@ -15,10 +15,12 @@ from app.ui.widgets import title_label, separator, error_dialog, info_dialog
 
 TYPE_MF_CAS = "mf_cas"
 TYPE_ZERODHA = "zerodha"
+TYPE_TRADEBOOK = "zerodha_tradebook"
 
 ASSET_TYPE_OPTIONS = [
-    ("Mutual Funds — CAS statement (Excel)", TYPE_MF_CAS, ""),
+    ("Mutual Funds — CAS statement (CAMS PDF / MF Central Excel)", TYPE_MF_CAS, ""),
     ("Stocks — Zerodha holdings report (Excel)", TYPE_ZERODHA, ""),
+    ("Stocks — Zerodha tradebook (for XIRR)", TYPE_TRADEBOOK, ""),
     ("Fixed Deposits (CSV template)", "fd", ""),
     ("Bonds (CSV template)", "bond", ""),
     ("Sovereign Gold Bonds — SGB (CSV template)", "sgb", ""),
@@ -26,12 +28,16 @@ ASSET_TYPE_OPTIONS = [
 
 # Statement formats are read by their own parsers and reviewed in their own dialog
 _STATEMENT_HINTS = {
-    TYPE_MF_CAS: "MF Central / CAMS + KFintech detailed CAS in Excel. Adds and updates mutual "
-                 "funds in all categories after a review step. Format: Settings → Import File "
-                 "Formats.",
+    TYPE_MF_CAS: "CAMS / KFintech detailed CAS (PDF, any period) or MF Central detailed CAS "
+                 "(Excel). Adds and updates mutual funds and saves their transactions for XIRR "
+                 "after a review step. Overlapping statements are safe. Format: Settings → "
+                 "Import File Formats.",
     TYPE_ZERODHA: "Zerodha Console → Portfolio → Holdings → Download (XLSX). Adds and updates "
                   "stocks (gold ETFs go to Gold MF) after a review step. Format: Settings → "
                   "Import File Formats.",
+    TYPE_TRADEBOOK: "Zerodha Console → Reports → Tradebook (Equity), .xlsx or .csv. Saves dated "
+                    "buys and sells for XIRR; trades already saved are skipped. Format: "
+                    "Settings → Import File Formats.",
 }
 
 
@@ -151,6 +157,12 @@ class ImportWizard(QDialog):
             saved = run_stock_import(self)
             self.log_edit.setText("✓ Zerodha holdings saved. See the Stocks screen." if saved
                                   else "Zerodha import cancelled; nothing was changed.")
+            return
+        if atype == TYPE_TRADEBOOK:
+            from app.ui.import_export.zerodha_tradebook_dialog import run_tradebook_import
+            saved = run_tradebook_import(self)
+            self.log_edit.setText("✓ Tradebook saved. Trades are used for XIRR." if saved
+                                  else "Tradebook import cancelled; nothing was changed.")
             return
         path, _ = QFileDialog.getOpenFileName(
             self, "Select Import File", "",

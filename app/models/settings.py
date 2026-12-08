@@ -120,3 +120,31 @@ def get_all() -> dict:
         return {r["key"]: {"value": r["value"], "updated_at": r["updated_at"]} for r in rows}
     finally:
         conn.close()
+
+
+# ── Stocks XIRR entered from Zerodha Console ────────────────────────────────
+
+SETTING_STOCKS_XIRR = "stocks_xirr"              # percent, e.g. "14.35"
+SETTING_STOCKS_XIRR_SINCE = "stocks_xirr_since"  # year investing started, e.g. "2019"
+SETTING_STOCKS_XIRR_ASOF = "stocks_xirr_as_of"   # date the figure was read, YYYY-MM-DD
+
+
+def get_stocks_xirr() -> dict | None:
+    """{"xirr": %, "since_year": int | None, "as_of": str} or None when not entered."""
+    raw = get(SETTING_STOCKS_XIRR)
+    if raw in (None, ""):
+        return None
+    try:
+        rate = float(raw)
+    except ValueError:
+        return None
+    since = get(SETTING_STOCKS_XIRR_SINCE)
+    return {"xirr": rate, "since_year": int(since) if since and since.isdigit() else None,
+            "as_of": get(SETTING_STOCKS_XIRR_ASOF) or ""}
+
+
+def set_stocks_xirr(xirr: float | None, since_year: int | None = None, as_of: str = "") -> None:
+    """Save, or clear with xirr=None (stocks then use tradebook transactions)."""
+    set(SETTING_STOCKS_XIRR, "" if xirr is None else f"{xirr}")
+    set(SETTING_STOCKS_XIRR_SINCE, "" if since_year is None else str(since_year))
+    set(SETTING_STOCKS_XIRR_ASOF, as_of or "")

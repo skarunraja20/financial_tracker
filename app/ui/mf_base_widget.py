@@ -77,8 +77,8 @@ class MFBaseWidget(BaseAssetWidget):
         self.btn_cas = QPushButton("Upload CAS")
         self.btn_cas.setObjectName("primaryButton")
         self.btn_cas.setToolTip(
-            "Upload your MF Central / CAMS + KFintech CAS (Excel) to add and update "
-            "all mutual funds at once"
+            "Upload a CAMS / KFintech CAS (PDF) or MF Central CAS (Excel) to add and update "
+            "all mutual funds at once and save their transactions for XIRR"
         )
         self.btn_cas.clicked.connect(self._on_upload_cas)
         header.addWidget(self.btn_cas)

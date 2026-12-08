@@ -22,6 +22,7 @@ import pandas as pd
 
 from app.core.constants import FUND_CATEGORY_DEBT, FUND_CATEGORY_EQUITY, FUND_CATEGORY_GOLD
 from app.models import mutual_fund as mf_model
+from app.models.transactions import Txn, SRC_MFC_EXCEL
 
 _MAX_BYTES = 50 * 1024 * 1024
 _HEADER_SCAN_ROWS = 60
@@ -83,6 +84,8 @@ class CasHolding:
     nav_date: str = ""
     category: str = FUND_CATEGORY_EQUITY
     category_source: str = "name"   # "statement" | "name"
+    transactions: list[Txn] = field(default_factory=list)
+    opening_units: float = 0.0      # units held before the statement period (no dates)
 
 
 @dataclass
@@ -95,6 +98,23 @@ class ParseResult:
     # one investor, so only these folios are synced; other folios (e.g. a spouse's) are
     # left untouched.
     folios: set[str] = field(default_factory=set)
+    # Fully redeemed funds that have transactions in the statement period. Not shown as
+    # holdings, but their history is saved (as inactive funds) so portfolio XIRR sees it.
+    history_only: list[CasHolding] = field(default_factory=list)
+    period_from: str = ""            # YYYY-MM-DD
+    period_to: str = ""
+    source: str = SRC_MFC_EXCEL      # transactions source tag
+    unmatched_txn_schemes: list[str] = field(default_factory=list)
+    # Transactions whose scheme is held in several folios (MF Central has no folio column):
+    # (scheme name, txns, candidate holdings). Resolved against saved data by
+    # resolve_ambiguous() before planning.
+    ambiguous: list[tuple[str, list[Txn], list[CasHolding]]] = field(default_factory=list)
+    # Zero-balance holdings, kept so ambiguous transactions can be assigned to them
+    zero_holdings: list[CasHolding] = field(default_factory=list)
+
+    @property
+    def txn_count(self) -> int:
+        return sum(len(h.transactions) for h in self.holdings + self.history_only)
 
 
 @dataclass
@@ -103,6 +123,7 @@ class PlanRow:
     existing_id: int | None      # None → new fund
     category: str                # final category to save
     suggested: bool = False      # True → linked by name similarity, user should confirm
+    stale: bool = False          # saved figures come from a newer statement: keep them
 
 
 @dataclass
@@ -435,28 +456,204 @@ def parse_cas_file(filepath: str) -> ParseResult:
             "'Cost Value' or 'Invested Value'."
         )
 
-    result: list[CasHolding] = []
+    period_from, period_to = _find_period(sheets)
+    for h in holdings.values():
+        if not h.nav_date:
+            h.nav_date = period_to
+    unmatched, ambiguous = _attach_transactions(sheets, holdings, warnings)
+
+    result = ParseResult(holdings=[], sheet_name=", ".join(sheet_names), warnings=warnings,
+                         folios={f for f, _name in holdings if f}, period_from=period_from,
+                         period_to=period_to, unmatched_txn_schemes=unmatched,
+                         ambiguous=ambiguous)
     for h in holdings.values():
         if abs(h.invested) < 0.005:
-            skipped_zero.append(h.fund_name)
+            result.zero_holdings.append(h)
         else:
-            result.append(h)
-    result.sort(key=lambda h: (h.category, h.fund_name.lower()))
+            result.holdings.append(h)
+    result.holdings.sort(key=lambda h: (h.category, h.fund_name.lower()))
+    # Schemes only in the transaction sheet (e.g. fully redeemed, folio not listed)
+    for name, txns in unmatched.items():
+        result.history_only.append(CasHolding(
+            fund_name=name, folio_number="", units=0.0, invested=0.0, current_nav=0.0,
+            market_value=0.0, category=classify(name) or FUND_CATEGORY_EQUITY,
+            transactions=txns))
+    _split_zero(result)
+    return result
 
-    folios = {f for f, _name in holdings if f}
-    return ParseResult(holdings=result, skipped_zero=skipped_zero,
-                       sheet_name=", ".join(sheet_names), warnings=warnings, folios=folios)
+
+def _split_zero(result: ParseResult) -> None:
+    """Zero-balance holdings with transactions become history-only; the rest are skipped."""
+    for h in result.zero_holdings:
+        if h.transactions:
+            if h not in result.history_only:
+                result.history_only.append(h)
+        elif h.fund_name not in result.skipped_zero:
+            result.skipped_zero.append(h.fund_name)
+
+
+def _find_period(sheets: dict[str, pd.DataFrame]) -> tuple[str, str]:
+    """'From Date' / 'To Date' label cells in the investor block at the top."""
+    found = {"from date": "", "to date": ""}
+    for df in sheets.values():
+        if df is None or df.empty:
+            continue
+        for r in range(min(15, len(df))):
+            row = df.iloc[r].tolist()
+            for c, val in enumerate(row[:-1]):
+                key = _norm(val)
+                if key in found and not found[key]:
+                    found[key] = _to_date_text(row[c + 1])
+        if all(found.values()):
+            break
+    return found["from date"], found["to date"]
+
+
+def _find_txn_header(df: pd.DataFrame) -> tuple[int, dict[str, int]] | None:
+    for r in range(min(_HEADER_SCAN_ROWS, len(df))):
+        names = [_norm(c) for c in df.iloc[r].tolist()]
+        cols: dict[str, int] = {}
+        for idx, name in enumerate(names):
+            if "scheme" in name and "scheme" not in cols:
+                cols["scheme"] = idx
+            elif "description" in name or name in ("transaction", "transaction type"):
+                cols.setdefault("desc", idx)
+            elif name in ("date", "transaction date", "txn date"):
+                cols.setdefault("date", idx)
+            elif name in ("units", "unit"):
+                cols.setdefault("units", idx)
+            elif name in ("amount", "amount inr", "amount rs"):
+                cols.setdefault("amount", idx)
+            elif name in ("nav", "price", "nav inr"):
+                cols.setdefault("nav", idx)
+            elif "folio" in name:
+                cols.setdefault("folio", idx)
+        if {"scheme", "desc", "date", "units", "amount"} <= cols.keys():
+            return r, cols
+    return None
+
+
+def _attach_transactions(sheets: dict[str, pd.DataFrame],
+                         holdings: dict[tuple[str, str], CasHolding],
+                         warnings: list[str]):
+    """Read the 'Transaction Details' table and attach rows to their holdings.
+
+    MF Central lists transactions by scheme name only (no folio). Rows of a scheme held in
+    several folios are returned as ambiguous for resolve_ambiguous(). Returns
+    (unmatched: {scheme name: txns}, ambiguous: [(scheme, txns, candidates)]).
+    """
+    from app.models.transactions import classify_mf
+
+    by_name: dict[str, list[CasHolding]] = {}
+    for (folio, name), h in holdings.items():
+        by_name.setdefault(name, []).append(h)
+    unmatched: dict[str, list[Txn]] = {}
+    ambiguous: dict[str, tuple[list[Txn], list[CasHolding]]] = {}
+
+    for _sheet, df in sheets.items():
+        if df is None or df.empty:
+            continue
+        hit = _find_txn_header(df)
+        if not hit:
+            continue
+        header_row, cols = hit
+        for r in range(header_row + 1, len(df)):
+            row = df.iloc[r].tolist()
+            get = lambda f: row[cols[f]] if f in cols and cols[f] < len(row) else None
+            scheme = _to_text(get("scheme"))
+            date = _to_date_text(get("date"))
+            if not scheme or not re.match(r"^\d{4}-\d{2}-\d{2}$", date):
+                continue
+            units = _to_float(get("units")) or 0.0
+            amount = _to_float(get("amount")) or 0.0
+            desc = _to_text(get("desc"))
+            ttype = classify_mf(desc, units, amount)
+            if ttype is None:
+                continue
+            key_name = _norm_name(scheme)
+            cands = by_name.get(key_name, [])
+            folio = _norm_folio(_to_text(get("folio")))
+            if folio:
+                cands = [h for h in cands if _norm_folio(h.folio_number) == folio] or cands
+            txn = Txn(date=date, txn_type=ttype, amount=abs(amount), units=units,
+                      price=_to_float(get("nav")), description=desc)
+            if not cands:
+                unmatched.setdefault(scheme.strip(), []).append(txn)
+            elif len(cands) > 1:
+                ambiguous.setdefault(scheme.strip(), ([], cands))[0].append(txn)
+            else:
+                cands[0].transactions.append(txn)
+
+    if unmatched:
+        warnings.append(f"{len(unmatched)} scheme(s) appear only in the transaction sheet "
+                        "(no folio). Their transactions are kept for XIRR: "
+                        + ", ".join(list(unmatched)[:3]))
+    return unmatched, [(name, t, c) for name, (t, c) in ambiguous.items()]
+
+
+def resolve_ambiguous(parsed: ParseResult) -> None:
+    """Assign transactions of schemes held in several folios (MF Central Excel only).
+
+    1. Rows already saved for one of the folios (e.g. from a CAMS PDF) are duplicates and
+       are attached there, where INSERT OR IGNORE skips them.
+    2. If the remaining rows net to zero units and a zero-balance folio exists, they were
+       bought and sold in that folio.
+    3. Otherwise they go to the folio with the most units, with a warning.
+    """
+    from app.models import transactions as txn_model
+
+    existing = mf_model.get_all()
+    for name, txns, cands in parsed.ambiguous:
+        fund_ids = {id(h): _match_existing_id(h, existing) for h in cands}
+        remaining = []
+        for t in txns:
+            placed = False
+            for h in cands:
+                fid = fund_ids[id(h)]
+                if fid is None:
+                    continue
+                trial = h.transactions + [t]
+                key = txn_model.dedup_keys(txn_model.mf_key_prefix(fid), trial)[-1]
+                if txn_model.existing_keys([key]):
+                    h.transactions.append(t)
+                    placed = True
+                    break
+            if not placed:
+                remaining.append(t)
+        if not remaining:
+            continue
+        zero = [h for h in cands if abs(h.units) < 0.0005]
+        if zero and abs(sum(t.units for t in remaining)) < 0.0005:
+            zero[0].transactions.extend(remaining)
+        else:
+            max(cands, key=lambda h: h.units).transactions.extend(remaining)
+            parsed.warnings.append(
+                f"'{name}' is held in more than one folio; {len(remaining)} transaction(s) "
+                "could not be matched to a folio and were assigned to the one with the most "
+                "units. Upload a CAMS PDF for exact folio details.")
+    parsed.ambiguous = []
+    _split_zero(parsed)
+
+
+def _match_existing_id(h: CasHolding, existing: list[dict]) -> int | None:
+    folio, name = _norm_folio(h.folio_number), _norm_name(h.fund_name)
+    for f in existing:
+        if _norm_folio(f.get("folio_number")) == folio and _norm_name(f["fund_name"]) == name:
+            return f["id"]
+    return None
 
 
 # ── Matching against existing funds ─────────────────────────────────────────
 
 def build_import_plan(holdings: list[CasHolding],
-                      cas_folios: set[str] | None = None) -> ImportPlan:
+                      cas_folios: set[str] | None = None,
+                      period_to: str = "") -> ImportPlan:
     """Match CAS holdings to existing funds.
 
     Funds are matched by folio + scheme, so the same scheme under different folios (e.g.
     you and your spouse) stays separate. Only funds whose folio is in this CAS
-    (`cas_folios`, normalised; defaults to the holdings' folios) can be marked inactive.
+    (`cas_folios`, normalised; defaults to the holdings' folios) can be marked inactive,
+    and never from a statement older than the one their figures came from.
     """
     if cas_folios is None:
         cas_folios = {_norm_folio(h.folio_number) for h in holdings if h.folio_number}
@@ -482,7 +679,8 @@ def build_import_plan(holdings: list[CasHolding],
             match = None
         if match is not None:
             matched_ids.add(match["id"])
-            rows.append(PlanRow(h, match["id"], match["fund_category"]))
+            rows.append(PlanRow(h, match["id"], match["fund_category"],
+                                stale=_is_stale(match, h.nav_date)))
         else:
             rows.append(PlanRow(h, None, h.category))
 
@@ -490,8 +688,15 @@ def build_import_plan(holdings: list[CasHolding],
 
     to_inactivate = [f for f in existing if f["is_active"] and f["id"] not in matched_ids
                      and not is_demat_holding(f)
-                     and _norm_folio(f.get("folio_number")) in cas_folios]
+                     and _norm_folio(f.get("folio_number")) in cas_folios
+                     and not _is_stale(f, period_to)]
     return ImportPlan(rows=rows, to_inactivate=to_inactivate)
+
+
+def _is_stale(fund: dict, statement_date: str) -> bool:
+    """True when the saved figures are from a newer statement than this one."""
+    saved = fund.get("statement_date") or ""
+    return bool(saved and statement_date and saved > statement_date)
 
 
 _NOISE_WORDS = {"fund", "direct", "plan", "growth", "option", "regular", "the", "of", "and",
@@ -562,8 +767,20 @@ def is_demat_holding(fund: dict) -> bool:
     return "Imported from Zerodha holdings" in (fund.get("notes") or "")
 
 
-def holding_to_record(h: CasHolding, category: str, existing: dict | None) -> dict:
-    """Build the mutual_funds row for a holding, preserving user-entered fields on updates."""
+def holding_to_record(h: CasHolding, category: str, existing: dict | None,
+                      stale: bool = False) -> dict:
+    """Build the mutual_funds row for a holding, preserving user-entered fields on updates.
+
+    With `stale` (an older statement than the saved one) the saved holding figures are kept
+    and only the name/category may change; the statement's transactions are still added.
+    """
+    if existing and stale:
+        rec = {k: existing.get(k) for k in (
+            "fund_name", "amfi_code", "folio_number", "units", "avg_nav", "purchase_value",
+            "current_nav", "current_value", "purchase_date", "notes", "is_active",
+            "statement_date")}
+        rec["fund_category"] = category
+        return rec
     avg_nav = h.invested / h.units if h.units else 0.0
     # Store an explicit current value only when it disagrees with units × NAV, so that
     # later manual NAV updates keep recalculating the value.
@@ -597,7 +814,105 @@ def holding_to_record(h: CasHolding, category: str, existing: dict | None) -> di
         "purchase_date": purchase_date,
         "notes": notes,
         "is_active": 1,
+        "statement_date": h.nav_date or None,
     }
+
+
+# ── Saving holdings + transactions ──────────────────────────────────────────
+
+def _txn_source(parsed: ParseResult) -> str:
+    return parsed.source
+
+
+def count_new_transactions(parsed: ParseResult, plan: ImportPlan) -> tuple[int, int]:
+    """(total, not yet saved) transactions for the preview. New funds count as all new."""
+    from app.models import transactions as txn_model
+    total = parsed.txn_count
+    keys: list[str] = []
+    unknown = 0
+    for row in plan.rows:
+        if row.existing_id is None:
+            unknown += len(row.holding.transactions)
+        else:
+            keys += txn_model.dedup_keys(txn_model.mf_key_prefix(row.existing_id),
+                                         row.holding.transactions)
+    existing = mf_model.get_all()
+    for h in parsed.history_only:
+        fid = _find_history_fund(h, existing)
+        if fid is None:
+            unknown += len(h.transactions)
+        else:
+            keys += txn_model.dedup_keys(txn_model.mf_key_prefix(fid), h.transactions)
+    saved = len(txn_model.existing_keys(keys))
+    return total, total - saved
+
+
+def _find_history_fund(h: CasHolding, existing: list[dict]) -> int | None:
+    """Saved fund (active or not) for a redeemed scheme: folio + name, else name alone
+    when one side has no folio."""
+    fid = _match_existing_id(h, existing)
+    if fid is not None:
+        return fid
+    name, folio = _norm_name(h.fund_name), _norm_folio(h.folio_number)
+    cands = [f for f in existing if _norm_name(f["fund_name"]) == name
+             and (not folio or not _norm_folio(f.get("folio_number")))]
+    return cands[0]["id"] if len(cands) == 1 else None
+
+
+def apply_import(parsed: ParseResult,
+                 new_rows: list[tuple[dict, CasHolding]],
+                 updates: list[tuple[int, dict, CasHolding]],
+                 inactivate_ids: list[int],
+                 include_history: bool = True) -> dict:
+    """Save funds and their transactions in one database transaction.
+
+    Fully redeemed schemes with transactions (parsed.history_only) are saved as inactive
+    funds so their buys and sells count towards portfolio XIRR; they stay hidden on the
+    fund screens.
+    """
+    from app.core.database import get_connection
+    from app.models import transactions as txn_model
+
+    source = _txn_source(parsed)
+    conn = get_connection()
+    try:
+        with conn:
+            counts = mf_model.apply_cas_import([r for r, _h in new_rows],
+                                               [(fid, r) for fid, r, _h in updates],
+                                               inactivate_ids, conn=conn)
+            linked: list[tuple[int, CasHolding]] = list(zip(counts["new_ids"],
+                                                            [h for _r, h in new_rows]))
+            linked += [(fid, h) for fid, _r, h in updates]
+
+            history_added = 0
+            if include_history and parsed.history_only:
+                existing = [dict(r) for r in conn.execute("SELECT * FROM mutual_funds")]
+                for h in parsed.history_only:
+                    fid = _find_history_fund(h, existing)
+                    if fid is None:
+                        rec = holding_to_record(h, h.category, None)
+                        rec.update(units=0, avg_nav=0, purchase_value=0, current_value=None,
+                                   is_active=0, notes=(rec["notes"] + "\nFully redeemed. Kept "
+                                                       "for XIRR history.").strip())
+                        fid = mf_model.apply_cas_import([rec], [], [], conn=conn)["new_ids"][0]
+                        history_added += 1
+                        existing.append({"id": fid, "fund_name": h.fund_name,
+                                         "folio_number": h.folio_number})
+                    linked.append((fid, h))
+
+            txn_added = 0
+            for fid, h in linked:
+                if not h.transactions:
+                    continue
+                keys = txn_model.dedup_keys(txn_model.mf_key_prefix(fid), h.transactions)
+                txn_added += txn_model.insert_many(
+                    conn, txn_model.ASSET_MF, fid, h.transactions, keys, source,
+                    folio=h.folio_number, isin=h.isin, name=h.fund_name)
+        counts["transactions_added"] = txn_added
+        counts["history_funds_added"] = history_added
+        return counts
+    finally:
+        conn.close()
 
 
 # ── Reference template (Settings → Import File Formats) ─────────────────────

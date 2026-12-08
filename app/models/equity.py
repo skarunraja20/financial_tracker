@@ -79,6 +79,8 @@ def update_price(stock_id: int, new_price: float) -> None:
 def delete_stock(stock_id: int) -> None:
     conn = get_connection()
     try:
+        conn.execute("DELETE FROM asset_transactions WHERE asset_type = 'stock' "
+                     "AND asset_id = ?", (stock_id,))
         conn.execute("DELETE FROM stocks WHERE id = ?", (stock_id,))
         conn.commit()
     finally:

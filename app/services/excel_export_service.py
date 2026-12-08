@@ -7,7 +7,8 @@ Sheets
                          one sheet per asset class; a summary block, then one section per
                          app page (PF, PPF, NPS, FDs, …) with its own subtotal
     Liabilities          one section per loan type
-    Goals                overview, then per goal: progress, asset allocation, tagged assets
+    Goals                overview, then per goal: progress, XIRR, asset allocation, tagged assets
+    XIRR                 portfolio and goal XIRR, with every asset included or left out
     Net Worth History    monthly snapshots
     Insurance & Protection, Investment Records, Contacts   (Records section)
 
@@ -135,6 +136,7 @@ class ExportData:
     inv_records: list[dict]
     contacts: list[dict]
     generated: datetime = field(default_factory=datetime.now)
+    xirr: dict | None = None        # xirr_service.calculate() result
 
 
 def _mf_section(key: str, title: str, cls: str, category: str) -> Section:
@@ -342,7 +344,14 @@ def collect(aes_key: bytes | None) -> ExportData:
     for r in inv_records:
         r["account_plain"] = dec(r.get("account_folio_number"))
 
+    try:
+        from app.services import xirr_service
+        xirr = xirr_service.calculate()
+    except Exception:
+        xirr = None                 # export must not fail over XIRR
+
     return ExportData(
+        xirr=xirr,
         values=values, sections=sections, loans=loans, goals=goals, goal_assets=goal_assets,
         snapshots=sorted(nw_model.get_all_snapshots(), key=lambda s: s["snapshot_date"]),
         protection=rec_model.get_all_protection_records(),
@@ -514,6 +523,21 @@ def _summary_sheet(wb: Workbook, data: ExportData, with_charts: bool = True):
             "(Settings).")
     sh.gap()
 
+    port = (data.xirr or {}).get("portfolio")
+    if port is not None:
+        sh.section("Returns (XIRR)")
+        sh.table(["Portfolio XIRR", "Invested", "Withdrawn", "Current Value", "Gain",
+                  "Coverage", "Since"],
+                 ["pct", "money", "money", "money", "money", "pct", "date"],
+                 [[port.rate if port.rate is not None else "—", port.invested, port.received,
+                   port.current_value, port.gain, port.coverage, port.since]])
+        sh.note("XIRR = annualised return from dated investments and withdrawals plus today's "
+                "value (mutual funds, stocks, FDs, bonds, SGB). Coverage = share of current "
+                "value whose full history is available; see the XIRR sheet.")
+        if port.emergency_value > 0.5:
+            sh.note(f"Emergency fund ({format_inr(port.emergency_value)}) is not included.")
+        sh.gap()
+
     # Allocation by asset class
     ct = _class_totals(data.sections)
     sh.section("Asset Allocation by Class")
@@ -676,11 +700,12 @@ def _goals_sheet(wb: Workbook, data: ExportData):
         rows.append([g["name"], t, c, max(0.0, t - c), (c / t) if t else 0.0,
                      _d(g.get("deadline")), g.get("tagged_count", 0)] +
                     [(_f(al.get(k)) / tot) if tot else 0.0
-                     for k in ("debt", "equity", "gold", "real_estate")])
+                     for k in ("debt", "equity", "gold", "real_estate")] +
+                    [_goal_xirr_cell(data, g)])
     sh.table(["Goal", "Target", "Current", "Remaining", "Progress", "Deadline",
-              "Tagged Assets", "Debt %", "Equity %", "Gold %", "Real Estate %"],
+              "Tagged Assets", "Debt %", "Equity %", "Gold %", "Real Estate %", "XIRR"],
              ["text", "money", "money", "money", "pct", "date", "int", "pct", "pct", "pct",
-              "pct"], rows, [1, 2, 3], total_label="All Goals",
+              "pct", "pct"], rows, [1, 2, 3], total_label="All Goals",
              total_extra={4: (sum(r[2] for r in rows) / sum(r[1] for r in rows))
                           if sum(r[1] for r in rows) else None})
     sh.note("A goal's current amount is the current value of the assets tagged to it.")
@@ -705,6 +730,16 @@ def _goals_sheet(wb: Workbook, data: ExportData):
             dl = _d(g["deadline"])
             ws.cell(row=sh.row - 1, column=3,
                     value=f"Deadline: {dl:%d-%b-%Y}" if dl else "").font = F_SUB
+        res = ((data.xirr or {}).get("goals") or {}).get(g["id"])
+        ws.cell(row=sh.row, column=1, value="XIRR").font = F_BOLD
+        xc = ws.cell(row=sh.row, column=2, value=_goal_xirr_cell(data, g))
+        if isinstance(xc.value, float):
+            xc.number_format = FMT["pct"]
+            xc.font = F_KPI
+        if res is not None and res.rate is not None and res.excluded_value > 0.5:
+            ws.cell(row=sh.row, column=3,
+                    value=f"covers {res.coverage:.0%} of value").font = F_SUB
+        sh.row += 1
         sh.gap()
 
         al = g.get("allocation", {})
@@ -722,6 +757,60 @@ def _goals_sheet(wb: Workbook, data: ExportData):
                    (a["current_value"] / c) if c else 0.0] for a in assets],
                  [3, 4], empty_text="No assets tagged to this goal.")
         sh.gap()
+    sh.finish()
+
+
+def _goal_xirr_cell(data: ExportData, g: dict):
+    if goals_model.is_emergency_goal(g):
+        return "n/a (emergency fund)"
+    res = ((data.xirr or {}).get("goals") or {}).get(g["id"])
+    return res.rate if res is not None and res.rate is not None else "—"
+
+
+def _xirr_sheet(wb: Workbook, data: ExportData):
+    from datetime import date as _date
+    from app.services import xirr_service as xs
+    if not data.xirr:
+        return
+    ws = wb.create_sheet("XIRR")
+    sh = _Sheet(ws, {1: 60, 7: 60})
+    port = data.xirr["portfolio"]
+    sh.title("XIRR (annualised returns)",
+             "From dated investments and withdrawals plus today's value")
+    today = _date.today()
+
+    def asset_rows(res):
+        rows = []
+        for a in sorted(res.included, key=lambda a: -a.value):
+            rate = a.own_rate(today)
+            rows.append([a.name, "Included", a.invested, a.received, a.value,
+                         rate if rate is not None else "—", a.source])
+        for a in sorted(res.excluded, key=lambda a: -a.value):
+            rows.append([a.name, "Left out", a.invested if a.flows else None,
+                         a.received or None, a.value, "—", a.reason])
+        return rows
+
+    headers = ["Asset", "Status", "Invested", "Withdrawn", "Current Value", "XIRR", "Note"]
+    types = ["text", "text", "money", "money", "money", "pct", "text"]
+    sh.section(f"Portfolio — XIRR {xs.format_rate(port.rate)}")
+    if port.emergency_value > 0.5:
+        sh.note(f"Emergency fund ({format_inr(port.emergency_value)}) is not included.")
+    if port.note and not port.emergency_value:
+        sh.note(port.note)
+    sh.table(headers, types, asset_rows(port), [2, 3, 4], total_label="Total")
+    sh.note("Assets are left out when their history is incomplete (transactions don't add up "
+            "to the units held: upload older CAS statements / tradebooks) or have no dated "
+            "cash flows (real estate, PF / NPS without an entered XIRR, PPF without deposits). "
+            "An XIRR entered for stocks (Zerodha Console), NPS or PF is used as one equivalent "
+            "investment with the same rate, so 'Invested' may differ from the actual amount.")
+    sh.gap()
+    for g in data.goals:
+        res = data.xirr["goals"].get(g["id"])
+        if res is None:
+            continue
+        sh.section(f"Goal: {g['name']} — XIRR {xs.format_rate(res.rate)}")
+        sh.table(headers, types, asset_rows(res), [2, 3, 4], total_label="Total",
+                 empty_text=res.note or "No assets tagged.")
     sh.finish()
 
 
@@ -826,6 +915,7 @@ def build_workbook(data: ExportData) -> Workbook:
         _class_sheet(wb, cls, data.sections, gross)
     _liabilities_sheet(wb, data)
     _goals_sheet(wb, data)
+    _xirr_sheet(wb, data)
     _history_sheet(wb, data)
     _records_sheets(wb, data)
     for ws in wb.worksheets:

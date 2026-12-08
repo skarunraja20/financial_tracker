@@ -24,14 +24,19 @@ def get_pf() -> dict | None:
         conn.close()
 
 
-def save_pf(total_balance: float, as_of_date: str, account_number: str = "", notes: str = "") -> None:
+def save_pf(total_balance: float, as_of_date: str, account_number: str = "", notes: str = "",
+            xirr: float | None = None, xirr_since_year: int | None = None,
+            total_contributions: float | None = None) -> None:
+    """xirr is the percentage entered by the user (None = not entered)."""
     now = _now()
     conn = get_connection()
     try:
         conn.execute(
-            "INSERT OR REPLACE INTO pf_account (id, account_number, total_balance, as_of_date, notes, updated_at) "
-            "VALUES (1, ?, ?, ?, ?, ?)",
-            (account_number, total_balance, as_of_date, notes, now),
+            "INSERT OR REPLACE INTO pf_account (id, account_number, total_balance, as_of_date, "
+            "notes, updated_at, xirr, xirr_since_year, total_contributions) "
+            "VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (account_number, total_balance, as_of_date, notes, now, xirr, xirr_since_year,
+             total_contributions),
         )
         conn.commit()
     finally:
@@ -59,17 +64,24 @@ def save_ppf(
     annual_contribution: float = 0.0,
     interest_rate: float = 7.1,
     notes: str = "",
+    contribution_frequency: str = "yearly",
+    contribution_amount: float | None = None,
+    deposit_schedule: str | None = None,
 ) -> None:
+    """contribution_amount is per deposit (per year or per month); deposit_schedule is an
+    optional JSON {financial year: amount deposited} that overrides it year by year."""
     now = _now()
     conn = get_connection()
     try:
         conn.execute(
             "INSERT OR REPLACE INTO ppf_account "
             "(id, account_number, bank_name, opening_date, maturity_date, "
-            "current_balance, annual_contribution, interest_rate, as_of_date, notes, updated_at) "
-            "VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "current_balance, annual_contribution, interest_rate, as_of_date, notes, updated_at, "
+            "contribution_frequency, contribution_amount, deposit_schedule) "
+            "VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (account_number, bank_name, opening_date, maturity_date,
-             current_balance, annual_contribution, interest_rate, as_of_date, notes, now),
+             current_balance, annual_contribution, interest_rate, as_of_date, notes, now,
+             contribution_frequency, contribution_amount, deposit_schedule),
         )
         conn.commit()
     finally:
@@ -99,7 +111,11 @@ def save_nps(
     govt_pct: float = 0.0,
     corp_pct: float = 0.0,
     notes: str = "",
+    xirr_tier1: float | None = None,
+    xirr_tier2: float | None = None,
+    xirr_since_year: int | None = None,
 ) -> None:
+    """xirr_* are the percentages shown in the NPS app (None = not entered)."""
     now = _now()
     conn = get_connection()
     try:
@@ -107,11 +123,11 @@ def save_nps(
             "INSERT OR REPLACE INTO nps_account "
             "(id, pran_number, pfm_name, tier1_corpus, tier1_contributions, "
             "tier2_corpus, tier2_contributions, equity_pct, govt_pct, corp_pct, "
-            "as_of_date, notes, updated_at) "
-            "VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "as_of_date, notes, updated_at, xirr_tier1, xirr_tier2, xirr_since_year) "
+            "VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (pran_number, pfm_name, tier1_corpus, tier1_contributions,
              tier2_corpus, tier2_contributions, equity_pct, govt_pct, corp_pct,
-             as_of_date, notes, now),
+             as_of_date, notes, now, xirr_tier1, xirr_tier2, xirr_since_year),
         )
         conn.commit()
     finally:

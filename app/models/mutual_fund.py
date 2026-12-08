@@ -99,6 +99,8 @@ def update_nav(fund_id: int, new_nav: float) -> None:
 def delete(fund_id: int) -> None:
     conn = get_connection()
     try:
+        conn.execute("DELETE FROM asset_transactions WHERE asset_type = 'mutual_fund' "
+                     "AND asset_id = ?", (fund_id,))
         conn.execute("DELETE FROM mutual_funds WHERE id = ?", (fund_id,))
         conn.commit()
     finally:
@@ -121,7 +123,7 @@ def apply_cas_import(new_rows: list[dict], updates: list[tuple[int, dict]],
     """Insert, update and deactivate funds from a CAS upload in one transaction.
 
     Pass `conn` to join a caller's transaction (the caller commits and closes it).
-    Returns counts: {"added": n, "updated": n, "inactivated": n}.
+    Returns counts {"added", "updated", "inactivated"} and "new_ids" (same order as new_rows).
     """
     from contextlib import nullcontext
     now = _now()
@@ -130,26 +132,31 @@ def apply_cas_import(new_rows: list[dict], updates: list[tuple[int, dict]],
         conn = get_connection()
     try:
         with (conn if own else nullcontext()):
+            new_ids = []
             for d in new_rows:
-                conn.execute(
+                cur = conn.execute(
                     "INSERT INTO mutual_funds (fund_name, amfi_code, fund_category, units, avg_nav, "
                     "purchase_value, current_nav, current_value, purchase_date, folio_number, "
-                    "is_active, notes, created_at, updated_at) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)",
+                    "is_active, notes, statement_date, created_at, updated_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (d["fund_name"], d.get("amfi_code", ""), d["fund_category"],
                      d.get("units", 0), d.get("avg_nav", 0), d.get("purchase_value", 0),
                      d.get("current_nav", 0), d.get("current_value"), d.get("purchase_date", ""),
-                     d.get("folio_number", ""), d.get("notes", ""), now, now),
+                     d.get("folio_number", ""), d.get("is_active", 1), d.get("notes", ""),
+                     d.get("statement_date"), now, now),
                 )
+                new_ids.append(cur.lastrowid)
             for fund_id, d in updates:
                 conn.execute(
                     "UPDATE mutual_funds SET fund_name=?, amfi_code=?, fund_category=?, units=?, "
                     "avg_nav=?, purchase_value=?, current_nav=?, current_value=?, purchase_date=?, "
-                    "folio_number=?, is_active=1, notes=?, updated_at=? WHERE id=?",
+                    "folio_number=?, is_active=?, notes=?, statement_date=?, updated_at=? "
+                    "WHERE id=?",
                     (d["fund_name"], d.get("amfi_code", ""), d["fund_category"],
                      d.get("units", 0), d.get("avg_nav", 0), d.get("purchase_value", 0),
                      d.get("current_nav", 0), d.get("current_value"), d.get("purchase_date", ""),
-                     d.get("folio_number", ""), d.get("notes", ""), now, fund_id),
+                     d.get("folio_number", ""), d.get("is_active", 1), d.get("notes", ""),
+                     d.get("statement_date"), now, fund_id),
                 )
             for fund_id in inactivate_ids:
                 conn.execute(
@@ -157,7 +164,7 @@ def apply_cas_import(new_rows: list[dict], updates: list[tuple[int, dict]],
                     (now, fund_id),
                 )
         return {"added": len(new_rows), "updated": len(updates),
-                "inactivated": len(inactivate_ids)}
+                "inactivated": len(inactivate_ids), "new_ids": new_ids}
     finally:
         if own:
             conn.close()

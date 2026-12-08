@@ -216,15 +216,52 @@ class SettingsWidget(QWidget):
         inner.addWidget(btn)
 
         inner.addWidget(separator())
+        tradebook = QLabel(
+            "<b>Stocks — Zerodha tradebook</b> (Stocks → <i>Import Tradebook</i>, or "
+            "Tools → Import Data). Used for XIRR.<br>"
+            "Download from Zerodha Console → Reports → Tradebook, segment <b>Equity</b>, as "
+            "XLSX or CSV. Console limits the date range per download, so upload one file per "
+            "year from your first trade; overlapping files are safe (trades are keyed on the "
+            "exchange Trade ID).<br>"
+            "Columns used: <b>Symbol, ISIN, Trade Date, Exchange, Segment, Trade Type, "
+            "Quantity, Price, Trade ID, Order ID</b>. Only segment EQ is read.<br>"
+            "• Trades link to your stocks by ticker or ISIN, and gold ETFs to Gold MF. Trades "
+            "of shares no longer held still count towards portfolio XIRR.<br>"
+            "• The tradebook has no brokerage / taxes, and no bonus, split or IPO allotment "
+            "entries."
+        )
+        tradebook.setTextFormat(Qt.TextFormat.RichText)
+        tradebook.setWordWrap(True)
+        inner.addWidget(tradebook)
+
+        btn_tb = QPushButton("Save Tradebook Sample (.xlsx)")
+        btn_tb.setObjectName("secondaryButton")
+        btn_tb.setToolTip("A sample tradebook with dummy trades, in the exact layout read")
+        btn_tb.clicked.connect(self._save_tradebook_sample)
+        inner.addWidget(btn_tb)
+
+        inner.addWidget(separator())
         cas = QLabel(
             "<b>Mutual funds — CAS statement</b> (any MF screen → <i>Upload CAS</i>, or "
-            "Tools → Import Data)<br>"
-            "MF Central / CAMS + KFintech detailed report in Excel. Sheet read: "
-            "<b>Portfolio Details</b> (holdings found by header names, so position doesn't "
-            "matter).<br>"
-            "Columns used: <b>Scheme Name, AMC Name, Category, Folio No., Invested Value, "
-            "Current Value, Units</b> (NAV = Current Value ÷ Units). Funds with zero invested "
-            "value are skipped."
+            "Tools → Import Data). Two formats are accepted:<br><br>"
+            "<b>1. CAMS / KFintech CAS (PDF)</b> — camsonline.com → Statements → CAS - "
+            "CAMS+KFintech → <b>Detailed</b> (with transactions), any period (e.g. from your "
+            "first investment), <b>with zero balance folios</b>. Upload the PDF as emailed; the "
+            "app asks for the password you set. Folio, scheme, ISIN, every purchase / "
+            "redemption / switch with stamp duty and STT, and the closing units, cost and "
+            "market value are read.<br><br>"
+            "<b>2. MF Central detailed CAS (Excel)</b> — up to 3 years. Sheet "
+            "<b>Portfolio Details</b>: <b>Scheme Name, AMC Name, Category, Folio No., Invested "
+            "Value, Current Value, Units</b> (NAV = Current Value ÷ Units). Sheet "
+            "<b>Transaction Details</b>: <b>Scheme Name, Transaction Description, Date, NAV, "
+            "Units, Amount</b>.<br><br>"
+            "• Transactions are saved for XIRR. Uploads add on top of saved data: transactions "
+            "already saved are skipped, so upload a long CAMS PDF once, then recent MF Central "
+            "or CAMS statements later.<br>"
+            "• A statement older than the saved figures adds its transactions but does not "
+            "overwrite units and values.<br>"
+            "• Funds are matched by folio + scheme. Holdings with zero invested value are "
+            "skipped; fully redeemed funds with transactions are kept (inactive) for XIRR."
         )
         cas.setTextFormat(Qt.TextFormat.RichText)
         cas.setWordWrap(True)
@@ -251,6 +288,20 @@ class SettingsWidget(QWidget):
             error_dialog(self, "Save Failed", str(exc))
             return
         info_dialog(self, "Template Saved", f"CAS statement template saved to:\n{path}")
+
+    def _save_tradebook_sample(self):
+        from PyQt6.QtWidgets import QFileDialog
+        from app.services import zerodha_tradebook_service as tb
+        path, _ = QFileDialog.getSaveFileName(
+            self, "Save Tradebook Sample", "zerodha_tradebook_sample.xlsx", "Excel Files (*.xlsx)")
+        if not path:
+            return
+        try:
+            tb.write_sample_file(path)
+        except Exception as exc:
+            error_dialog(self, "Save Failed", str(exc))
+            return
+        info_dialog(self, "Sample Saved", f"Tradebook sample saved to:\n{path}")
 
     def _save_zerodha_sample(self):
         from PyQt6.QtWidgets import QFileDialog

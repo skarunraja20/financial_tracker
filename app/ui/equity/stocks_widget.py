@@ -92,6 +92,41 @@ class StocksWidget(BaseAssetWidget):
             "Import a Zerodha holdings report (.xlsx from Console → Portfolio → Holdings).\n"
             "Format: Settings → Import File Formats."
         )
+        btn_tb = QPushButton("Import Tradebook")
+        btn_tb.setObjectName("secondaryButton")
+        btn_tb.setToolTip(
+            "Import a Zerodha tradebook (Console → Reports → Tradebook, Equity, .xlsx/.csv).\n"
+            "Dated buys and sells are used to calculate XIRR. Overlapping files are safe."
+        )
+        btn_tb.clicked.connect(self._on_import_tradebook)
+        header.addWidget(btn_tb)
+        self.btn_xirr = QPushButton("Set XIRR")
+        self.btn_xirr.setObjectName("secondaryButton")
+        self.btn_xirr.clicked.connect(self._on_set_xirr)
+        header.addWidget(self.btn_xirr)
+        self._update_xirr_button()
+
+    def _update_xirr_button(self):
+        from app.models import settings as settings_model
+        cur = settings_model.get_stocks_xirr()
+        if cur:
+            since = f" since {cur['since_year']}" if cur["since_year"] else ""
+            self.btn_xirr.setText(f"XIRR {cur['xirr']:.2f}%{since}")
+            self.btn_xirr.setToolTip("XIRR entered from Zerodha Console, used for all stocks and "
+                                     "Zerodha gold ETFs in portfolio and goal XIRR. Click to change.")
+        else:
+            self.btn_xirr.setText("Set XIRR")
+            self.btn_xirr.setToolTip("Enter the XIRR shown in Zerodha Console for your stocks. "
+                                     "Without it, stock XIRR comes from imported tradebooks.")
+
+    def _on_set_xirr(self):
+        if StocksXirrDialog(self).exec():
+            self._update_xirr_button()
+
+    def _on_import_tradebook(self):
+        from app.ui.import_export.zerodha_tradebook_dialog import run_tradebook_import
+        if run_tradebook_import(self):
+            self.refresh()
 
     def _on_import(self):
         from app.ui.import_export.zerodha_import_dialog import run_stock_import
@@ -189,3 +224,84 @@ class StockDialog(QDialog):
             "demat_account": encrypt_field(self.demat.text().strip(), session.aes_key) if session.aes_key else self.demat.text().strip(),
             "notes": self.notes.toPlainText().strip(),
         }
+
+
+class StocksXirrDialog(QDialog):
+    """XIRR for all stocks as shown in Zerodha Console, with the year investing started."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        from datetime import date
+        from PyQt6.QtCore import QDate
+        from PyQt6.QtWidgets import QDoubleSpinBox, QSpinBox, QLabel
+        from app.models import settings as settings_model
+        from app.ui.widgets import make_date_edit
+
+        self.setWindowTitle("Stocks XIRR (from Zerodha Console)")
+        self.setMinimumWidth(480)
+        layout = QVBoxLayout(self)
+        layout.setSpacing(10)
+        hint = QLabel(
+            "Enter the XIRR Zerodha Console shows for your equity holdings "
+            "(Console → Portfolio → Holdings). It is used for all your stocks and gold ETFs "
+            "imported from Zerodha in portfolio and goal XIRR, instead of tradebook "
+            "transactions.<br><br>"
+            "<b>Investing since</b> is the year of your first purchase. It is shown with the "
+            "figure, and used when the invested amount and current value don't fit the rate.")
+        hint.setObjectName("hintLabel")
+        hint.setWordWrap(True)
+        layout.addWidget(hint)
+
+        form = QFormLayout()
+        form.setSpacing(10)
+        self.rate = QDoubleSpinBox()
+        self.rate.setRange(-99.99, 999.99)
+        self.rate.setDecimals(2)
+        self.rate.setSuffix(" %")
+        self.rate.setMinimumHeight(34)
+        form.addRow("XIRR:", self.rate)
+        self.since = QSpinBox()
+        self.since.setRange(1980, date.today().year)
+        self.since.setValue(date.today().year - 1)
+        self.since.setMinimumHeight(34)
+        form.addRow("Investing since (year):", self.since)
+        self.as_of = make_date_edit()
+        self.as_of.setMinimumHeight(34)
+        form.addRow("As shown in Console on:", self.as_of)
+        layout.addLayout(form)
+
+        cur = settings_model.get_stocks_xirr()
+        if cur:
+            self.rate.setValue(cur["xirr"])
+            if cur["since_year"]:
+                self.since.setValue(cur["since_year"])
+            d = QDate.fromString(cur["as_of"], "yyyy-MM-dd")
+            if d.isValid():
+                self.as_of.setDate(d)
+
+        btns = QHBoxLayout()
+        btn_clear = QPushButton("Clear (use tradebook)")
+        btn_clear.setObjectName("secondaryButton")
+        btn_clear.setEnabled(cur is not None)
+        btn_clear.clicked.connect(self._clear)
+        btns.addWidget(btn_clear)
+        btns.addStretch()
+        btn_cancel = QPushButton("Cancel")
+        btn_cancel.clicked.connect(self.reject)
+        btn_save = QPushButton("Save")
+        btn_save.setObjectName("primaryButton")
+        btn_save.clicked.connect(self._save)
+        btns.addWidget(btn_cancel)
+        btns.addWidget(btn_save)
+        layout.addLayout(btns)
+
+    def _save(self):
+        from app.models import settings as settings_model
+        settings_model.set_stocks_xirr(self.rate.value(), self.since.value(),
+                                       self.as_of.date().toString("yyyy-MM-dd"))
+        self.accept()
+
+    def _clear(self):
+        from app.models import settings as settings_model
+        settings_model.set_stocks_xirr(None)
+        self.accept()

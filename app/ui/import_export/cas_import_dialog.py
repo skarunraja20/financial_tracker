@@ -1,16 +1,19 @@
-"""Upload a CAS Excel statement and preview the mutual fund changes before saving."""
+"""Upload a CAS statement (MF Central Excel or CAMS/KFintech PDF) and preview the mutual
+fund changes and transactions before saving."""
 
 import os
 
 from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QPushButton, QLabel, QComboBox,
-    QFileDialog, QTableWidget, QTableWidgetItem, QHeaderView, QWidget,
+    QFileDialog, QTableWidget, QTableWidgetItem, QHeaderView, QInputDialog, QLineEdit,
+    QApplication,
 )
 
 from app.core.constants import FUND_CATEGORY_DEBT, FUND_CATEGORY_EQUITY, FUND_CATEGORY_GOLD
 from app.models import mutual_fund as mf_model
 from app.services import cas_import_service as cas
+from app.services import cams_pdf_service as cams_pdf
 from app.services import import_service
 from app.services.formatters import format_inr
 from app.ui.widgets import title_label, separator, error_dialog, info_dialog
@@ -27,13 +30,17 @@ def run_cas_upload(parent, path: str | None = None) -> bool:
     """Pick a file (unless given), parse it, show the preview. Returns True if data was saved."""
     if not path:
         path, _ = QFileDialog.getOpenFileName(
-            parent, "Select CAS statement (Excel)", "",
-            "CAS statement (*.xlsx *.xls *.csv);;All files (*)",
+            parent, "Select CAS statement", "",
+            "CAS statement (*.pdf *.xlsx *.xls *.csv);;CAMS / KFintech PDF (*.pdf);;"
+            "MF Central Excel (*.xlsx *.xls *.csv);;All files (*)",
         )
     if not path:
         return False
     try:
-        parsed = cas.parse_cas_file(path)
+        parsed = _parse(parent, path)
+        if parsed is None:
+            return False
+        cas.resolve_ambiguous(parsed)
     except ValueError as exc:
         error_dialog(parent, "CAS Upload", str(exc))
         return False
@@ -41,16 +48,47 @@ def run_cas_upload(parent, path: str | None = None) -> bool:
         error_dialog(parent, "CAS Upload", f"Could not read this statement:\n\n{exc}")
         return False
 
-    if not parsed.holdings:
+    if not parsed.holdings and not parsed.history_only:
         msg = "No mutual funds with an invested value were found in this statement."
         if parsed.skipped_zero:
             msg += f"\n\n{len(parsed.skipped_zero)} fund(s) with zero invested value were ignored."
         info_dialog(parent, "CAS Upload", msg)
         return False
 
-    plan = cas.build_import_plan(parsed.holdings, parsed.folios)
+    plan = cas.build_import_plan(parsed.holdings, parsed.folios, parsed.period_to)
     dlg = CasPreviewDialog(path, parsed, plan, parent)
     return bool(dlg.exec())
+
+
+def _parse(parent, path: str):
+    """Parse an Excel CAS directly, or a CAMS PDF after asking for its password."""
+    if not cams_pdf.is_pdf(path):
+        return cas.parse_cas_file(path)
+    password = ""
+    prompt = ("This CAS PDF is password-protected.\n"
+              "Enter the password you set when requesting the statement from CAMS:")
+    while True:
+        try:
+            QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+            try:
+                return cams_pdf.parse_cams_pdf(path, password)
+            finally:
+                QApplication.restoreOverrideCursor()
+        except cams_pdf.PdfPasswordError as exc:
+            if password:
+                prompt = f"{exc}\nTry again:"
+            password, ok = QInputDialog.getText(parent, "CAS PDF password", prompt,
+                                                QLineEdit.EchoMode.Password)
+            if not ok:
+                return None
+
+
+def _dmy(iso: str) -> str:
+    from datetime import datetime
+    try:
+        return datetime.strptime(iso, "%Y-%m-%d").strftime("%d-%b-%Y")
+    except (ValueError, TypeError):
+        return iso or "?"
 
 
 def _check_item(checked: bool = True) -> QTableWidgetItem:
@@ -101,13 +139,33 @@ class CasPreviewDialog(QDialog):
         total_inv = sum(r.holding.invested for r in self._plan.rows)
         self.summary = QLabel()
         self.summary.setWordWrap(True)
+        period = ""
+        if self._parsed.period_from or self._parsed.period_to:
+            period = (f", period {_dmy(self._parsed.period_from)} to "
+                      f"{_dmy(self._parsed.period_to)}")
         self._summary_head = (
-            f"<b>{os.path.basename(self._path)}</b> (sheet: {self._parsed.sheet_name}) — "
+            f"<b>{os.path.basename(self._path)}</b> ({self._parsed.sheet_name}{period}) — "
             f"{len(self._plan.rows)} fund(s), total invested <b>{format_inr(total_inv)}</b>."
         )
         if self._parsed.skipped_zero:
             self._summary_head += (f" Ignored {len(self._parsed.skipped_zero)} fund(s) with zero "
                                    "invested value.")
+        n_txn, n_new = cas.count_new_transactions(self._parsed, self._plan)
+        if n_txn:
+            self._summary_head += (
+                f"<br>Transactions (used for XIRR): <b>{n_txn}</b> in this statement, "
+                f"<b>{n_new}</b> new. Transactions already saved are skipped, so overlapping "
+                "statements can be uploaded safely.")
+        if self._parsed.history_only:
+            self._summary_head += (
+                f" {len(self._parsed.history_only)} fully redeemed fund(s) have transactions in "
+                "this period; their history is kept (as inactive funds) for portfolio XIRR.")
+        n_stale = sum(1 for r in self._plan.rows if r.stale)
+        if n_stale:
+            self._summary_head += (
+                f"<br><span style='color:#f9e2af'>⚠ This statement is older than the saved "
+                f"figures for {n_stale} fund(s). Their units and values are kept; only new "
+                "transactions are added.</span>")
         for w in self._parsed.warnings:
             self._summary_head += f"<br><span style='color:#f9e2af'>⚠ {w}</span>"
         layout.addWidget(self.summary)
@@ -301,19 +359,20 @@ class CasPreviewDialog(QDialog):
                 seen[fund_id] = row.holding.fund_name
             category = self._cat_combos[i].currentData()
             existing = self._existing.get(fund_id) if fund_id is not None else None
-            record = cas.holding_to_record(row.holding, category, existing)
+            stale = existing is not None and cas._is_stale(existing, row.holding.nav_date)
+            record = cas.holding_to_record(row.holding, category, existing, stale)
             if existing:
-                updates.append((fund_id, record))
+                updates.append((fund_id, record, row.holding))
             else:
-                new_rows.append(record)
+                new_rows.append((record, row.holding))
 
         inactivate = self._inactive_ids()
-        if not (new_rows or updates or inactivate):
+        if not (new_rows or updates or inactivate or self._parsed.history_only):
             info_dialog(self, "CAS Upload", "Nothing selected to import.")
             return
 
         try:
-            counts = mf_model.apply_cas_import(new_rows, updates, inactivate)
+            counts = cas.apply_import(self._parsed, new_rows, updates, inactivate)
         except Exception as exc:
             error_dialog(self, "CAS Upload", f"Import failed; no changes were saved.\n\n{exc}")
             return
@@ -334,7 +393,8 @@ class CasPreviewDialog(QDialog):
             self, "CAS Upload",
             f"Import complete.\n\nAdded: {counts['added']}\nUpdated: {counts['updated']}\n"
             f"Marked inactive: {counts['inactivated']}\n"
-            f"Ignored (zero invested): {len(self._parsed.skipped_zero)}\n\n"
+            f"Ignored (zero invested): {len(self._parsed.skipped_zero)}\n"
+            f"Transactions added: {counts['transactions_added']}\n\n"
             "Funds are shown on the Equity, Debt and Gold Mutual Fund screens by category.",
         )
         self.accept()

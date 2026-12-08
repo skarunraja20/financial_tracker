@@ -33,6 +33,13 @@ NPS_PFM_OPTIONS = [
 _INPUT_H = 34   # minimum height for all input controls
 
 
+def _pct_or_none(text: str) -> float | None:
+    try:
+        return float(text.strip().replace("%", "")) if text.strip() else None
+    except ValueError:
+        return None
+
+
 def _section_card(title: str):
     """Return (outer QWidget, inner QFormLayout).
 
@@ -159,6 +166,38 @@ class NPSWidget(QWidget):
 
         layout.addWidget(tier2_outer)
 
+        # ── Returns card (XIRR from the NPS app) ─────────────────────────────
+        xirr_outer, xirr_form = _section_card("Returns  —  XIRR shown in the NPS app")
+        from PyQt6.QtGui import QDoubleValidator
+        from PyQt6.QtWidgets import QSpinBox
+        from datetime import date as _date
+
+        def _xirr_edit(placeholder):
+            e = QLineEdit()
+            e.setPlaceholderText(placeholder)
+            v = QDoubleValidator(-99.99, 999.99, 2)
+            v.setNotation(QDoubleValidator.Notation.StandardNotation)
+            e.setValidator(v)
+            e.setMinimumHeight(_INPUT_H)
+            return e
+
+        self.xirr1_edit = _xirr_edit("e.g. 11.25 (leave blank if not known)")
+        xirr_form.addRow("Tier I XIRR (%):", self.xirr1_edit)
+        self.xirr2_edit = _xirr_edit("blank = same as Tier I")
+        xirr_form.addRow("Tier II XIRR (%):", self.xirr2_edit)
+        self.xirr_since = QSpinBox()
+        self.xirr_since.setRange(2003, _date.today().year)
+        self.xirr_since.setSpecialValueText("Not set")
+        self.xirr_since.setValue(2003)
+        self.xirr_since.setMinimumHeight(_INPUT_H)
+        xirr_form.addRow("Investing since (year):", self.xirr_since)
+        xirr_hint = QLabel("Used for NPS in portfolio and goal XIRR. Update it when you update "
+                           "the corpus.")
+        xirr_hint.setObjectName("hintLabel")
+        xirr_hint.setWordWrap(True)
+        xirr_form.addRow("", xirr_hint)
+        layout.addWidget(xirr_outer)
+
         # ── Asset allocation card ─────────────────────────────────────────────
         alloc_outer, alloc_form = _section_card("Asset Allocation  —  Active Choice %")
 
@@ -216,7 +255,13 @@ class NPSWidget(QWidget):
             self.total_display.setText(f"Total Corpus: {format_inr(total)}")
             self.tier1_display.setText(f"Tier I: {format_inr(tier1)}")
             self.tier2_display.setText(f"Tier II: {format_inr(tier2)}")
-            self.alloc_display.setText(f"E:{eq:.0f}%  G:{g:.0f}%  C:{c:.0f}%")
+            x1, x2 = nps.get("xirr_tier1"), nps.get("xirr_tier2")
+            xtxt = "XIRR: not entered" if x1 is None else f"XIRR: {x1:.2f}%"
+            if x1 is not None and x2 is not None:
+                xtxt += f" (Tier II {x2:.2f}%)"
+            if x1 is not None and nps.get("xirr_since_year"):
+                xtxt += f" since {nps['xirr_since_year']}"
+            self.alloc_display.setText(f"E:{eq:.0f}%  G:{g:.0f}%  C:{c:.0f}%    |    {xtxt}")
 
             self.pran_edit.setText(nps.get("pran_number", ""))
             pfm = nps.get("pfm_name", "")
@@ -232,6 +277,10 @@ class NPSWidget(QWidget):
             self.govt_spin.setValue(g)
             self.corp_spin.setValue(c)
             self.notes_edit.setPlainText(nps.get("notes", ""))
+            for edit, key in ((self.xirr1_edit, "xirr_tier1"), (self.xirr2_edit, "xirr_tier2")):
+                val = nps.get(key)
+                edit.setText("" if val is None else f"{val:g}")
+            self.xirr_since.setValue(nps.get("xirr_since_year") or self.xirr_since.minimum())
 
             from PyQt6.QtCore import QDate
             d = QDate.fromString(nps["as_of_date"], "yyyy-MM-dd")
@@ -251,6 +300,10 @@ class NPSWidget(QWidget):
             govt_pct=self.govt_spin.value(),
             corp_pct=self.corp_spin.value(),
             notes=self.notes_edit.toPlainText().strip(),
+            xirr_tier1=_pct_or_none(self.xirr1_edit.text()),
+            xirr_tier2=_pct_or_none(self.xirr2_edit.text()),
+            xirr_since_year=(None if self.xirr_since.value() == self.xirr_since.minimum()
+                             else self.xirr_since.value()),
         )
         self.refresh()
         info_dialog(self, "Saved", "NPS account updated.")

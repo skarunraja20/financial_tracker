@@ -153,6 +153,11 @@ class GoalsWidget(QWidget):
                 item.widget().setParent(None)
 
         goals = goals_model.get_all_goals_with_progress()
+        try:
+            from app.services import xirr_service
+            self._xirr = xirr_service.calculate()["goals"]
+        except Exception:
+            self._xirr = {}           # never break the goals screen over XIRR
 
         # Update summary bar
         while self._summary_layout.count():
@@ -203,6 +208,49 @@ class GoalsWidget(QWidget):
         for idx, goal in enumerate(goals):
             card = self._build_goal_card(goal)
             self._grid.addWidget(card, idx // col_count, idx % col_count)
+
+    def _xirr_row(self, goal: dict) -> QHBoxLayout:
+        from app.services import xirr_service
+        from app.ui.xirr_dialog import rate_color, coverage_text
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        title = QLabel("XIRR")
+        title.setStyleSheet("color: #64748b; font-size: 9.5pt; letter-spacing: 1px; "
+                            "background: transparent;")
+        row.addWidget(title)
+        if goals_model.is_emergency_goal(goal):
+            note = QLabel("Not calculated for the emergency fund")
+            note.setObjectName("goalProgress")
+            row.addWidget(note)
+            row.addStretch()
+            return row
+        res = getattr(self, "_xirr", {}).get(goal["id"])
+        if res is None:
+            note = QLabel("—")
+            note.setObjectName("goalProgress")
+            row.addWidget(note)
+            row.addStretch()
+            return row
+        val = QLabel(xirr_service.format_rate(res.rate))
+        val.setFont(QFont("Consolas", 13, QFont.Weight.Bold))
+        val.setStyleSheet(f"color: {rate_color(res.rate)}; background: transparent;")
+        row.addWidget(val)
+        sub = QLabel(coverage_text(res))
+        sub.setObjectName("goalProgress")
+        row.addWidget(sub)
+        row.addStretch()
+        if res.included or res.excluded:
+            btn = QPushButton("Details")
+            btn.setObjectName("secondaryButton")
+            btn.setFixedHeight(26)
+            btn.setToolTip("Which tagged assets are included in this XIRR, and why others are not")
+            btn.clicked.connect(lambda _, g=goal, r=res: self._show_xirr(g, r))
+            row.addWidget(btn)
+        return row
+
+    def _show_xirr(self, goal: dict, res):
+        from app.ui.xirr_dialog import XirrDetailsDialog
+        XirrDetailsDialog(goal["name"], res, self).exec()
 
     def _build_goal_card(self, goal: dict) -> QFrame:
         card = QFrame()
@@ -301,6 +349,9 @@ class GoalsWidget(QWidget):
         track._pct = fill_pct
         track.resizeEvent = lambda e, t=track: self._resize_fill(e, t)
         layout.addWidget(track)
+
+        # ── XIRR ──────────────────────────────────────────────────────────────
+        layout.addLayout(self._xirr_row(goal))
 
         # ── Asset allocation bar ──────────────────────────────────────────────
         alloc = goal.get("allocation", {})

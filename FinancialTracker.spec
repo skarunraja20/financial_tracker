@@ -71,6 +71,7 @@ extra_hidden = [
     # Excel export encryption
     "msoffcrypto",
     "msoffcrypto.format.ooxml",
+    "pypdf",
     "olefile",
     # bcrypt
     "bcrypt",

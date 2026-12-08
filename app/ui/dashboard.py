@@ -18,6 +18,7 @@ from matplotlib.figure import Figure
 import matplotlib.ticker
 
 from app.services import networth_service as nw_svc
+from app.services import xirr_service as xirr_svc
 from app.services.formatters import format_inr, format_usd, format_foreign
 from app.models import settings as settings_model
 from app.ui.widgets import KPICard, title_label, separator
@@ -110,9 +111,23 @@ class DashboardWidget(QWidget):
         divider.setFrameShape(QFrame.Shape.HLine)
         divider.setStyleSheet("background: #1e3a5f; max-height: 1px; margin: 0 16px;")
 
+        xirr_frame, self.mini_xirr = mini_stat("PORTFOLIO XIRR", "#10b981")
+        self.mini_xirr.setText("—")
+        self.mini_xirr_sub = QLabel("")
+        self.mini_xirr_sub.setObjectName("heroSub")
+        self.mini_xirr_sub.setStyleSheet("font-size: 8pt; background: transparent;")
+        xirr_frame.layout().addWidget(self.mini_xirr_sub)
+        xirr_frame.setCursor(Qt.CursorShape.PointingHandCursor)
+        xirr_frame.mousePressEvent = lambda _e: self._show_xirr_details()
+        divider2 = QFrame()
+        divider2.setFrameShape(QFrame.Shape.HLine)
+        divider2.setStyleSheet("background: #1e3a5f; max-height: 1px; margin: 0 16px;")
+
         right_col.addWidget(gross_frame)
         right_col.addWidget(divider)
         right_col.addWidget(liab_frame)
+        right_col.addWidget(divider2)
+        right_col.addWidget(xirr_frame)
         top_row.addLayout(right_col)
 
         hero_layout.addLayout(top_row)
@@ -195,6 +210,7 @@ class DashboardWidget(QWidget):
             "They are still included in Gross Assets, the category cards and allocation.")
         self.mini_gross.setText(format_inr(v["gross_assets"]))
         self.mini_liab.setText(format_inr(v["total_liabilities"]))
+        self._update_xirr()
 
         # Category KPI cards
         self.card_debt.set_value(format_inr(v["total_debt_assets"]),   "#3b82f6")
@@ -205,6 +221,40 @@ class DashboardWidget(QWidget):
         self._draw_allocation()
         self._draw_breakdown()
         self._update_details()
+
+    def _update_xirr(self):
+        from app.ui.xirr_dialog import rate_color, coverage_text
+        try:
+            self._xirr = xirr_svc.calculate()
+        except Exception as exc:          # never break the dashboard over XIRR
+            self._xirr = None
+            self.mini_xirr.setText("—")
+            self.mini_xirr_sub.setText("Could not calculate")
+            self.mini_xirr.parentWidget().setToolTip(str(exc))
+            return
+        res = self._xirr["portfolio"]
+        self.mini_xirr.setText(xirr_svc.format_rate(res.rate))
+        color = rate_color(res.rate)
+        self.mini_xirr.setStyleSheet(f"color: {color}; font-size: 16pt; font-weight: bold; "
+                                     "background: transparent;")
+        sub = coverage_text(res)
+        if res.emergency_value > 0.5:
+            sub += (", " if sub else "") + "excl. emergency fund"
+        self.mini_xirr_sub.setText(sub)
+        tip = ["Annualised return of your investments (mutual funds, stocks, FDs, bonds, SGB, PPF, and PF / NPS where XIRR is entered) "
+               "from dated cash flows. Click for the breakdown."]
+        if res.excluded:
+            tip.append(f"{len(res.excluded)} asset(s) left out: missing transaction history, "
+                       "or PF / NPS without an entered XIRR, PPF without deposits, real estate.")
+        if res.emergency_value > 0.5:
+            tip.append(f"Emergency fund ({format_inr(res.emergency_value)}) is not included.")
+        self.mini_xirr.parentWidget().setToolTip("\n".join(tip))
+
+    def _show_xirr_details(self):
+        from app.ui.xirr_dialog import XirrDetailsDialog
+        if not getattr(self, "_xirr", None):
+            return
+        XirrDetailsDialog("Portfolio", self._xirr["portfolio"], self).exec()
 
     def _draw_allocation(self):
         data = nw_svc.get_allocation_data(self._values)

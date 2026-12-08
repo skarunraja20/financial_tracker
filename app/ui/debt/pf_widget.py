@@ -44,6 +44,9 @@ class PFWidget(QWidget):
         self.date_display = QLabel("As of: —")
         self.date_display.setObjectName("subValue")
         layout.addWidget(self.date_display)
+        self.xirr_display = QLabel("XIRR: not entered")
+        self.xirr_display.setObjectName("subValue")
+        layout.addWidget(self.xirr_display)
 
         layout.addWidget(separator())
         layout.addWidget(section_label("Update Balance"))
@@ -56,6 +59,30 @@ class PFWidget(QWidget):
 
         self.date_edit = make_date_edit()
         form.addRow("As of Date:", self.date_edit)
+
+        from PyQt6.QtGui import QDoubleValidator
+        from PyQt6.QtWidgets import QSpinBox
+        from datetime import date as _date
+        self.xirr_edit = QLineEdit()
+        self.xirr_edit.setPlaceholderText("e.g. 8.25 (leave blank if not known)")
+        v = QDoubleValidator(-99.99, 999.99, 2)
+        v.setNotation(QDoubleValidator.Notation.StandardNotation)
+        self.xirr_edit.setValidator(v)
+        self.xirr_edit.setToolTip("Used for PF in portfolio and goal XIRR. Roughly the EPF "
+                                  "interest rate over the years you have contributed.")
+        form.addRow("XIRR (%):", self.xirr_edit)
+
+        self.since_spin = QSpinBox()
+        self.since_spin.setRange(1979, _date.today().year)
+        self.since_spin.setSpecialValueText("Not set")
+        self.since_spin.setValue(1979)
+        form.addRow("Investing since (year):", self.since_spin)
+
+        self.contrib_spin = make_amount_spin()
+        self.contrib_spin.setToolTip("Optional: total of employee + employer contributions from "
+                                     "the passbook. Shows the right 'Invested' amount in the XIRR "
+                                     "breakdown; the rate is used either way.")
+        form.addRow("Total Contributions (optional):", self.contrib_spin)
 
         self.acct_edit = QLineEdit()
         self.acct_edit.setPlaceholderText("Optional — account number (masked)")
@@ -85,6 +112,15 @@ class PFWidget(QWidget):
             self.balance_spin.setValue(pf["total_balance"])
             self.acct_edit.setText(safe_decrypt_field(pf.get("account_number", ""), session.aes_key))
             self.notes_edit.setPlainText(pf.get("notes", ""))
+            x = pf.get("xirr")
+            self.xirr_edit.setText("" if x is None else f"{x:g}")
+            self.since_spin.setValue(pf.get("xirr_since_year") or self.since_spin.minimum())
+            self.contrib_spin.setValue(pf.get("total_contributions") or 0.0)
+            if x is None:
+                self.xirr_display.setText("XIRR: not entered (PF is left out of portfolio XIRR)")
+            else:
+                since = f" since {pf['xirr_since_year']}" if pf.get("xirr_since_year") else ""
+                self.xirr_display.setText(f"XIRR: {x:.2f}%{since}")
             from PyQt6.QtCore import QDate
             d = QDate.fromString(pf["as_of_date"], "yyyy-MM-dd")
             if d.isValid():
@@ -95,6 +131,16 @@ class PFWidget(QWidget):
         as_of = self.date_edit.date().toString("yyyy-MM-dd")
         acct = encrypt_field(self.acct_edit.text().strip(), session.aes_key) if session.aes_key else self.acct_edit.text().strip()
         notes = self.notes_edit.toPlainText().strip()
-        debt_model.save_pf(balance, as_of, acct, notes)
+        try:
+            xirr = float(self.xirr_edit.text().strip()) if self.xirr_edit.text().strip() else None
+        except ValueError:
+            xirr = None
+        since = None if self.since_spin.value() == self.since_spin.minimum() else self.since_spin.value()
+        if xirr is not None and since is None and not self.contrib_spin.value():
+            error_dialog(self, "PF XIRR", "Enter the year you started contributing (or the total "
+                         "contributions) so the XIRR can be placed in time.")
+            return
+        debt_model.save_pf(balance, as_of, acct, notes, xirr=xirr, xirr_since_year=since,
+                           total_contributions=self.contrib_spin.value() or None)
         self.refresh()
         info_dialog(self, "Saved", "PF balance updated.")

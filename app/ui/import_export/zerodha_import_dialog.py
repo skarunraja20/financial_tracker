@@ -259,6 +259,11 @@ class ZerodhaPreviewDialog(QDialog):
         except Exception as exc:
             error_dialog(self, "Zerodha Import", f"Import failed; no changes were saved.\n\n{exc}")
             return
+        try:
+            from app.services.zerodha_tradebook_service import relink
+            relink()      # attach earlier tradebook rows to newly added stocks
+        except Exception:
+            pass
 
         s, m = res["stocks"], res["gold_mf"]
         try:
