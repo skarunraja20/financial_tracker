@@ -3,14 +3,14 @@ Export the whole portfolio to an Excel workbook (Tools → Export to Excel).
 
 Sheets
     Summary              dashboard: net worth, allocation, breakdown, liabilities, goals, charts
+    Goals                overview, then per goal: progress, XIRR, asset allocation, tagged assets
+    Insurance, Records, Contacts   (Records section)
     Debt / Equity / Gold / Real Estate
                          one sheet per asset class; a summary block, then one section per
                          app page (PF, PPF, NPS, FDs, …) with its own subtotal
     Liabilities          one section per loan type
-    Goals                overview, then per goal: progress, XIRR, asset allocation, tagged assets
     XIRR                 portfolio and goal XIRR, with every asset included or left out
     Net Worth History    monthly snapshots
-    Insurance & Protection, Investment Records, Contacts   (Records section)
 
 Values are written as numbers (not formulas) so they match the app exactly and show up in
 every viewer. Account numbers are decrypted with the session key. The workbook is
@@ -843,7 +843,7 @@ def _history_sheet(wb: Workbook, data: ExportData):
 
 def _records_sheets(wb: Workbook, data: ExportData):
     # Insurance & protection
-    ws = wb.create_sheet("Insurance & Protection")
+    ws = wb.create_sheet("Insurance")
     sh = _Sheet(ws)
     mult = {"monthly": 12, "quarterly": 4, "half_yearly": 2, "annual": 1}
     active = [r for r in data.protection if r.get("is_active", 1)]
@@ -876,7 +876,7 @@ def _records_sheets(wb: Workbook, data: ExportData):
     sh.finish()
 
     # Investment records (holders / nominees)
-    ws = wb.create_sheet("Investment Records")
+    ws = wb.create_sheet("Records")
     sh = _Sheet(ws, {1: 14, 2: 40})
     missing = sum(1 for r in data.inv_records if not r.get("nominee_1_name"))
     sh.title("Investment Records",
@@ -909,15 +909,16 @@ def _records_sheets(wb: Workbook, data: ExportData):
 
 def build_workbook(data: ExportData) -> Workbook:
     wb = Workbook()
+    # Sheets appear in the workbook in the order they are created here.
     _summary_sheet(wb, data)
+    _goals_sheet(wb, data)
+    _records_sheets(wb, data)
     gross = _f(data.values["gross_assets"])
     for cls in (CLASS_DEBT, CLASS_EQUITY, CLASS_GOLD, CLASS_RE):
         _class_sheet(wb, cls, data.sections, gross)
     _liabilities_sheet(wb, data)
-    _goals_sheet(wb, data)
     _xirr_sheet(wb, data)
     _history_sheet(wb, data)
-    _records_sheets(wb, data)
     for ws in wb.worksheets:
         ws.page_setup.orientation = "landscape"
         ws.page_setup.fitToWidth = 1

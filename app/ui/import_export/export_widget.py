@@ -18,13 +18,13 @@ MIN_PASSWORD = 6
 _SHEETS = [
     ("Summary", "Net worth, allocation by asset class, breakdown by asset, liabilities, goals "
                 "and an allocation pie chart (like the dashboard)"),
+    ("Goals", "Progress of every goal, its asset allocation and the assets tagged to it"),
+    ("Insurance, Records, Contacts", "Everything in the Records section"),
     ("Debt / Equity / Gold / Real Estate", "One sheet per asset class: a summary, then one "
                                            "table per page (PF, PPF, NPS, FDs, Bonds, MFs, "
                                            "Stocks, SGB, Properties) with totals"),
     ("Liabilities", "Summary by loan type, then each loan with outstanding, EMI and % repaid"),
-    ("Goals", "Progress of every goal, its asset allocation and the assets tagged to it"),
     ("Net Worth History", "All monthly snapshots with month-on-month change"),
-    ("Insurance & Protection, Investment Records, Contacts", "Everything in the Records section"),
 ]
 
 
